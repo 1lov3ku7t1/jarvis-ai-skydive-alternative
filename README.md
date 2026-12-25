@@ -1,6 +1,7 @@
 <p align="center"><img src="docs/banner.png" alt="Jarvis. Say it once. Your Mac does the clicking." width="100%"></p>
 
-<h3 align="center">Talk to your Mac, and watch it do the work.</h3>
+<h1 align="center">Jarvis AI</h1>
+<h3 align="center">The open-source alternative to OpenAI Skydive for Mac. Talk to your Mac, and watch it do the work.</h3>
 <p align="center">Your own AI key. Your choice of AI. Your voice never leaves the Mac.</p>
 
 Say "Jarvis" and a task, then let go of the mouse. Jarvis looks at your screen, opens the app, clicks and types until
@@ -39,8 +40,8 @@ yourself. It takes a few minutes.
 3. Build it and move it to your Applications:
 
    ```sh
-   git clone https://github.com/1lov3ku7t1/jarvis.git
-   cd jarvis
+   git clone https://github.com/1lov3ku7t1/jarvis-ai.git
+   cd jarvis-ai
    ./build.sh
    cp -R build/Jarvis.app /Applications/
    open /Applications/Jarvis.app
@@ -87,7 +88,7 @@ app, can go to Claude Code in Terminal, if you have it installed.
 - **It needs broad access:** Microphone, Speech Recognition, Screen Recording and Accessibility.
 - **It is early.** One person made it, with the help of Claude Code. In daily use it has run on Claude. The connections to
   the other AIs follow their documentation and pass automated checks against a stand-in, but have not been tried with
-  real accounts yet. [Tell me](https://github.com/1lov3ku7t1/jarvis/issues) if one doesn't work.
+  real accounts yet. [Tell me](https://github.com/1lov3ku7t1/jarvis-ai/issues) if one doesn't work.
 - Russian and the second speech engine need macOS 26, and Russian needs Apple's Russian dictation language on the Mac.
 
 ## Commands
@@ -119,7 +120,7 @@ Access and build with `JARVIS_SIGNING="its name" ./build.sh`, so they survive. S
 is what Jarvis was called at first.
 
 *The banner and the drawing were made with AI. The other pictures show the real app. Jarvis has nothing to do with
-Marvel, Anthropic, OpenAI or any other company named here.*
+Marvel, Anthropic, OpenAI or any other company named here. Skydive is a product of OpenAI, and none of its code is used.*
 
 ## License
 
