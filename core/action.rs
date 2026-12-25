@@ -32,10 +32,27 @@ pub fn parse_reply(reply: &str, home: &str) -> Json {
     match json.get("action") {
         None | Some(Json::Null) => object([("say", say), ("ask", Json::Bool(json.flag("ask"))), ("action", Json::Null)]),
         Some(raw) => match read_action(raw, home) {
-            Ok(action) => object([("say", say), ("ask", Json::Bool(false)), ("action", action.to_json())]),
+            Ok(action) => match read_rest(json.get("then"), home) {
+                Ok(then) => object([("say", say), ("ask", Json::Bool(false)), ("action", action.to_json()), ("then", Json::Arr(then)), ("done", Json::Bool(json.flag("done")))]),
+                Err(why) => object([("error", text("badAction")), ("why", text(why))]),
+            },
             Err(why) => object([("error", text("badAction")), ("why", text(why))]),
         },
     }
+}
+
+/// Steps that follow without another look. Only keys and text: a place on the screen may have moved by then.
+fn read_rest(raw: Option<&Json>, home: &str) -> Result<Vec<Json>, String> {
+    let items = match raw {
+        None | Some(Json::Null) => return Ok(Vec::new()),
+        Some(Json::Arr(items)) => items,
+        Some(_) => return Err("then needs a list of actions".into()),
+    };
+    if items.len() > 4 { return Err("then takes at most 4 actions".into()) }
+    items.iter().map(|item| match read_action(item, home)? {
+        action @ (Action::Type(_) | Action::Key(_) | Action::Wait(_)) => Ok(action.to_json()),
+        _ => Err("then takes only key, type and wait".into()),
+    }).collect()
 }
 
 fn read_action(raw: &Json, home: &str) -> Result<Action, String> {

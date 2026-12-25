@@ -125,6 +125,24 @@ UserDefaults.standard.setVolatileDomain(["mode": "", "handsFree": false, "showsS
     agent.hear(.heard("JOB for me")); await wait()
     check("a doubtful step goes back to Claude once, then happens", tried == 1 && agent.question == nil && agent.log.contains { $0.hasPrefix("checked: Open No Such App") })
     agent.rule = nil; agent.mode = .auto; agent.stop()
+    // An engine that repeats itself.
+    let told = ["открой", "клауд", "закрой", "эту", "вкладку"]
+    check("old words are taken off, new ones stay", Ears.newWords("Джарвис открой Клауд закрой эту вкладку найди видео", after: "Джарвис открой Клауд", reported: told) == "найди видео" && Ears.newWords("Джарвис открой Клауд найди видео", after: "Джарвис открой Клауд", reported: []) == "найди видео")
+    check("the same command may be given twice", Ears.newWords("закрой эту вкладку", after: "закрой эту вкладку", reported: told) == "закрой эту вкладку" && Ears.newWords("закрой эту вкладку закрой эту вкладку", after: "", reported: told) == "закрой эту вкладку")
+    check("a new sentence is left alone", Ears.newWords("open the calendar", after: "open Notes", reported: ["open", "notes"]) == "open the calendar")
+    // Several steps at once.
+    var looks = 0
+    let see = agent.look
+    agent.look = { looks += 1; return .blind }
+    var before2 = agent.log.count
+    agent.hear(.heard("BATCH and DONE")); await wait()
+    check("a sure task needs one look, not four", looks == 1 && agent.log.dropFirst(before2).filter { $0.hasPrefix("did: Wait") }.count == 3 && agent.note == nil)
+    looks = 0; agent.hear(.heard("BATCH for me")); await wait()
+    check("an unsure one looks again at the end", looks == 2)
+    before2 = agent.log.count; agent.openApp = { _ in }; agent.frontName = { "Something" }
+    agent.hear(.heard("FRONT please")); try? await Task.sleep(nanoseconds: 3_400_000_000); await wait()
+    check("never types into the wrong app", agent.note?.text == "not in front" && !agent.log.dropFirst(before2).contains { $0.hasPrefix("did: Wait") })
+    agent.look = see; agent.stop()
     // Writing down what is said.
     var page = ""
     agent.mayAct = { true }

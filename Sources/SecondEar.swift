@@ -54,7 +54,8 @@ final class SecondEar: SecondHearing, @unchecked Sendable {
 
     private static func start(_ engine: any SpeechModule, _ names: [String], _ read: @escaping (SecondEar) async throws -> Void) async -> SecondEar? {
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [engine]) else { return nil }
-        let analyzer = SpeechAnalyzer(modules: [engine]), context = AnalysisContext()
+        // Ahead of background work such as a render, and the model stays loaded.
+        let analyzer = SpeechAnalyzer(modules: [engine], options: .init(priority: .userInitiated, modelRetention: .processLifetime)), context = AnalysisContext()
         context.contextualStrings[.general] = names
         let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingNewest(600))
         do {

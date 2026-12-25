@@ -61,7 +61,7 @@ impl Brain {
         let (sender, inbox) = channel();
         let mut worker = Worker {
             program, home, timeout, sender: sender.clone(), live: None, greeted: false, generation: 0,
-            errors: Vec::new(), waiting: None, exited: None, history: Vec::new(), dropping: None, open: None,
+            errors: Vec::new(), waiting: None, exited: None, history: Vec::new(), dropping: None, open: None, pictures: 0,
         };
         thread::spawn(move || worker.run(inbox));
         Brain(sender)
@@ -124,6 +124,8 @@ struct Worker {
     dropping: Option<(usize, Instant)>,
     /// The open question, in case Claude Code must be started again for it.
     open: Option<(String, Option<Vec<u8>>)>,
+    /// How many pictures the running process has been sent.
+    pictures: usize,
 }
 
 impl Worker {
@@ -154,7 +156,8 @@ impl Worker {
         match message {
             Message::Ask { text, jpeg, setup, answer } => self.ask(text, jpeg, setup, answer),
             Message::Warm(setup) => {
-                if self.waiting.is_none() && !self.runs(&setup) {
+                // Every picture stays in Claude Code's memory and slows the next answer. A fresh start keeps the words.
+                if self.waiting.is_none() && (self.pictures >= 6 || !self.runs(&setup)) {
                     self.shut_down(Fail::Stopped);
                     let _ = self.launch(setup);
                 }
@@ -228,6 +231,7 @@ impl Worker {
         }
         let mut content = Vec::new();
         if let Some(jpeg) = jpeg {
+            self.pictures += 1;
             let source = object([("type", text("base64")), ("media_type", text("image/jpeg")), ("data", text(base64(jpeg)))]);
             content.push(object([("type", text("image")), ("source", source)]));
         }
@@ -249,6 +253,7 @@ impl Worker {
 
         self.generation += 1;
         self.greeted = false;
+        self.pictures = 0;
         self.errors.clear();
         self.exited = None;
         let mine = self.generation;

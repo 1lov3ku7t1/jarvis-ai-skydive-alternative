@@ -37,6 +37,10 @@ struct Reply: Equatable {
     var action: Action?
     /// Claude needs an answer before it can go on.
     var asks = false
+    /// Steps to do right after the action, without another look.
+    var then: [Action] = []
+    /// These steps finish the task, so no look is needed afterwards either.
+    var done = false
 }
 
 enum ReplyError: Error, Equatable {
@@ -52,7 +56,9 @@ enum ReplyParser {
         let say = reply["say"] as? String ?? ""
         guard let fields = reply["action"] as? [String: Any] else { return Reply(say: say, action: nil, asks: reply["ask"] as? Bool ?? false) }
         guard let action = Action(fields) else { throw ReplyError.badAction("unknown action") }
-        return Reply(say: say, action: action)
+        let rest = reply["then"] as? [[String: Any]] ?? [], then = rest.compactMap(Action.init)
+        guard then.count == rest.count else { throw ReplyError.badAction("unknown action") }
+        return Reply(say: say, action: action, then: then, done: reply["done"] as? Bool ?? false)
     }
 }
 

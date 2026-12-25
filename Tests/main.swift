@@ -14,6 +14,9 @@ check("plain answer", try! ReplyParser.parse(#"{"say":"Hi","action":null}"#) == 
 check("click", try! ReplyParser.parse(#"{"say":"","action":{"type":"click","x":10,"y":20.5}}"#).action == .click(x: 10, y: 20.5, button: .left, count: 1))
 check("JSON inside a code fence", try! ReplyParser.parse("```json\n{\"say\":\"a\"}\n```").say == "a")
 check("wait is capped", try! ReplyParser.parse(#"{"action":{"type":"wait","seconds":900}}"#).action == .wait(10))
+let chain = try! ReplyParser.parse(#"{"say":"","action":{"type":"key","keys":"cmd+t"},"then":[{"type":"type","text":"youtube.com\n"}],"done":true}"#)
+check("several sure steps in one answer", chain.action == .key("cmd+t") && chain.then == [.type("youtube.com\n")] && chain.done)
+check("only keys, text and waits may follow unseen", fails(#"{"action":{"type":"wait","seconds":0},"then":[{"type":"click","x":1,"y":1}]}"#) && fails(#"{"action":{"type":"wait","seconds":0},"then":[{"type":"open","app":"X"}]}"#) && fails(#"{"action":{"type":"wait","seconds":0},"then":"x"}"#) && fails(#"{"action":{"type":"wait","seconds":0},"then":[{"type":"wait","seconds":0},{"type":"wait","seconds":0},{"type":"wait","seconds":0},{"type":"wait","seconds":0},{"type":"wait","seconds":0}]}"#))
 check("prose is refused", fails("I will click it"))
 check("unknown action is refused", fails(#"{"action":{"type":"shell","text":"rm"}}"#))
 check("click without a place is refused", fails(#"{"action":{"type":"click","x":10}}"#))
@@ -74,6 +77,7 @@ check("Russian name", WakeWord.request(in: "Джарвис, открой зам�
 check("other talk is dropped", WakeWord.request(in: "the orchestra played well") == nil && WakeWord.request(in: "") == nil)
 check("the name counts however macOS spells it", ["Jervis open Notes", "Hey Yarvis, open Notes", "Play Jarvis open Notes", "ok jarvis open Notes"].allSatisfy { WakeWord.request(in: $0) == "open Notes" })
 check("other words don't wake it", ["we call Jervis tomorrow", "at your service", "the harvest was good", "Castro open Notes"].allSatisfy { WakeWord.request(in: $0) == nil })
+check("half a name is no request", WakeWord.request(in: "Jar.") == "" && WakeWord.request(in: "jar of honey") == nil)
 check("a learned name wakes it, only at the start", WakeWord.request(in: "This through open Notes", learned: ["this through"]) == "open Notes" && WakeWord.request(in: "go this through", learned: ["this through"]) == nil && WakeWord.request(in: "This through open Notes") == nil)
 check("everyday words can't become the name", ["the", "yes", "what is", "Stop", "open", "", "please open my notes now"].allSatisfy { WakeWord.learnable($0) == nil } && WakeWord.learnable("History") == "history" && WakeWord.learnable("Hey Kari") == "kari" && WakeWord.learnable("Yagiz yagiz") == "yagiz")
 let some = ["Claude", "Notes", "Safari", "Microsoft Word", "Google Chrome", "WhatsApp", "Calendar", "Terminal"]

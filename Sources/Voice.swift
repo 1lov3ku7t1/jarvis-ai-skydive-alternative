@@ -26,7 +26,7 @@ final class Ears {
     var soFar: String { phase == .request ? best : "" }
     /// What else the same words may have been: the second engine's version, then the first one's other guesses.
     var otherHearings: [String] {
-        let other = withoutName(second.map { newWords($0.text(since: since), after: secondBefore) } ?? secondText), inRussian = withoutName(russianText)
+        let other = withoutName(second.map { Self.newWords($0.text(since: since), after: secondBefore, reported: reported) } ?? secondText), inRussian = withoutName(russianText)
         var seen: Set<String> = [best]
         return ([other, inRussian, words] + guesses.map(withoutName)).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
@@ -63,12 +63,16 @@ final class Ears {
     /// Microphones that sent nothing but zeros.
     private var silent: Set<String> = []
     private var watch: Timer?
+    private var awake: NSObjectProtocol?
     private var second: SecondHearing?
     private var russian: SecondHearing?
     private var russianSince = 0.0
     private var russianText = ""
     private var russianBefore = ""
     private var secondBefore = ""
+    private var waits = 0
+    /// The last words passed on, to recognise them if they come again.
+    private var reported: [String] = []
     /// Where in the second engine's sound this stretch of speech began.
     private var since = 0.0
     private var secondText = ""
@@ -174,6 +178,8 @@ final class Ears {
         }
         self.recognizer = recognizer
         startSecond()
+        // Without this macOS may slow Jarvis down, because it has no window in front.
+        if awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Listening") }
         if let recording { recording(tap.receive); return true }
         if Speakers.playing { lastPlaying = Date() }
         let choices = Microphone.choices()
@@ -225,8 +231,8 @@ final class Ears {
 
     /// The second engine can catch the name or words that the first one missed.
     private func secondChanged() {
-        guard let second, phase != .off else { return }
-        let text = newWords(second.text(since: since), after: secondBefore)
+        guard let second, phase != .off, saidSomething else { return }
+        let text = Self.newWords(second.text(since: since), after: secondBefore, reported: reported)
         guard !text.isEmpty, text != secondText else { return }
         secondText = text
         if phase == .waitingForName {
@@ -237,8 +243,8 @@ final class Ears {
     }
 
     private func russianChanged() {
-        guard let russian, phase != .off else { return }
-        let text = newWords(russian.text(since: russianSince), after: russianBefore)
+        guard let russian, phase != .off, saidSomething else { return }
+        let text = Self.newWords(russian.text(since: russianSince), after: russianBefore, reported: reported)
         guard !text.isEmpty, text != russianText else { return }
         russianText = text
         if phase == .waitingForName {
@@ -248,17 +254,28 @@ final class Ears {
         if speaksRussian || words.isEmpty { settle() }
     }
 
-    /// The newer engines may repeat the end of the last sentence, or all of it, so that part is taken off.
-    private func newWords(_ text: String, after before: String) -> String {
+    /// The newer engines may repeat what was already passed on, so everything up to the end of that is taken off.
+    static func newWords(_ text: String, after before: String, reported: [String]) -> String {
         let all = text.split(separator: " "), old = before.split(separator: " ")
-        guard !old.isEmpty else { return text }
         func plain(_ word: Substring) -> String { word.lowercased().filter(\.isLetter) }
-        if all.count >= old.count, Double(zip(all, old).filter { plain($0) == plain($1) }.count) >= Double(old.count) * 0.6 { return all.dropFirst(old.count).joined(separator: " ") }
-        for count in stride(from: min(all.count, old.count), to: 0, by: -1) where all.prefix(count).map(plain) == old.suffix(count).map(plain) {
-            return all.dropFirst(count).joined(separator: " ")
+        let words = all.map(plain)
+        for tail in [Array(reported.suffix(3)), Array(old.suffix(3).map(plain))] where !tail.isEmpty && words.count > tail.count {
+            // The last place it stands, unless nothing is left then: the same command may be given twice.
+            let places = (0...(words.count - tail.count)).filter { Array(words[$0..<$0 + tail.count]) == tail }
+            if let place = places.last(where: { $0 + tail.count < words.count }) { return all.dropFirst(place + tail.count).joined(separator: " ") }
+        }
+        if !old.isEmpty, all.count > old.count, Double(zip(words, old).filter { $0 == plain($1) }.count) >= Double(old.count) * 0.6 { return all.dropFirst(old.count).joined(separator: " ") }
+        if !old.isEmpty {
+            for count in stride(from: min(words.count, old.count, 2), to: 0, by: -1) where Array(words.prefix(count)) == old.suffix(count).map(plain) && words.count > count {
+                return all.dropFirst(count).joined(separator: " ")
+            }
         }
         return text
     }
+
+    /// On a busy Mac an engine can be seconds late. Words that come although nothing was said since are old ones,
+    /// unless they follow the name, which may have come late itself.
+    private var saidSomething: Bool { afterName || tap.lastLoud > began.addingTimeInterval(phase == .waitingForName ? -1.5 : -0.3) || began.timeIntervalSinceNow > -0.1 }
 
     private func wake() {
         phase = .request
@@ -317,6 +334,8 @@ final class Ears {
 
     private func shutDown() {
         phase = .off
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
         words = ""
         stopEngine()
     }
@@ -342,6 +361,7 @@ final class Ears {
         russianText = ""
         secondText = ""
         guesses = []
+        waits = 0
         if phase == .waitingForName { purpose = .request }
         self.phase = phase
         piece += 1
@@ -350,13 +370,23 @@ final class Ears {
         words = ""
         began = Date()
         transcript = Transcript()
+        startFirst(phase, mine, replay: again ? 2.5 : 0.3)
+        if phase == .request {
+            if !again { onEvent?(.listening) }
+            wait(patience.map { max(0.1, $0.timeIntervalSinceNow) } ?? 6)
+        } else {
+            wait(50) // A fresh start now and then keeps recognition light.
+        }
+    }
+
+    private func startFirst(_ phase: Phase, _ mine: Int, replay: Double) {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
         request.addsPunctuation = purpose == .dictate && phase == .request
         // Few words weigh more: while waiting for the name, nothing else matters.
         request.contextualStrings = phase == .waitingForName || naming ? ["Jarvis", "Hey Jarvis"] : Self.expected
-        tap.send(to: request, replay: again ? 2.5 : 0.3)
+        tap.send(to: request, replay: replay)
         task = recognizer?.recognitionTask(with: request) { result, error in
             let text = result?.bestTranscription.formattedString ?? ""
             let others = result?.transcriptions.dropFirst().map(\.formattedString) ?? []
@@ -368,12 +398,6 @@ final class Ears {
                 if !text.isEmpty { self.failures = 0; self.hear(text, others, paused) }
                 if ended, self.piece == mine { self.pieceEnded(failed: error != nil && text.isEmpty) }
             }
-        }
-        if phase == .request {
-            if !again { onEvent?(.listening) }
-            wait(patience.map { max(0.1, $0.timeIntervalSinceNow) } ?? 6)
-        } else {
-            wait(50) // A fresh start now and then keeps recognition light.
         }
     }
 
@@ -401,6 +425,7 @@ final class Ears {
         early = Timer.scheduledTimer(withTimeInterval: Self.settled, repeats: false) { [weak self] _ in
             guard let self, self.phase == .request else { return }
             if self.russianness == 0.4 { return } // The end of the sentence will tell.
+            if self.russian != nil, self.russianText.isEmpty, (self.second?.confidence(since: self.since) ?? 1) < 0.5 { return }
             // Someone who talks on without a real pause still sees their words appear.
             if self.purpose == .dictate, Date().timeIntervalSince(self.began) > 12 { return self.endRequest() }
             self.onEvent?(.partial(self.best.trimmingCharacters(in: .whitespacesAndNewlines)))
@@ -423,6 +448,13 @@ final class Ears {
         // The engine also stops when nobody has spoken for a while. That is no failure; only stopping at once is.
         failures = failed && Date().timeIntervalSince(began) < 2 ? failures + 1 : 0
         if phase == .request {
+            // The first engine gave up, but the others have words. The pause at the end decides, not this.
+            if failed, !best.isEmpty, second != nil { return task = nil }
+            // English sounds wrong and Russian hasn't answered yet: on a busy Mac it is a second or two behind.
+            if !failed, waits < 3, russian != nil, russianText.isEmpty, tap.lastLoud > began, (second?.confidence(since: since) ?? 0) < 0.55 {
+                waits += 1
+                return wait(0.8)
+            }
             guard failed, best.isEmpty, failures < 5, let patience, patience.timeIntervalSinceNow > 0.5 else { return endRequest() }
             return startPiece(.request, again: true)
         }
@@ -440,6 +472,7 @@ final class Ears {
     private func endRequest() {
         let heard = best.trimmingCharacters(in: .whitespacesAndNewlines)
         lastHearings = otherHearings
+        if !heard.isEmpty { reported = Array((reported + heard.split(separator: " ").map { $0.lowercased().filter(\.isLetter) }).suffix(40)) }
         if purpose == .dictate, !heard.isEmpty {
             // Goes straight on listening, so no word is lost between two sentences.
             patience = Date().addingTimeInterval(Self.writingWords)
@@ -471,6 +504,9 @@ private final class Tap: @unchecked Sendable {
     private var open = 0.0
     private var arrived = Date.distantPast
     var lastSound: Date { lock.withLock { arrived } }
+    private var lastLoudness = Date.distantPast
+    /// When something was last louder than the room.
+    var lastLoud: Date { lock.withLock { lastLoudness } }
     private var held: [(buffer: AVAudioPCMBuffer, given: Bool)] = []
     /// The last moments of sound, for a new request to start with. Kept in memory only.
     private var recent: [AVAudioPCMBuffer] = []
@@ -517,7 +553,10 @@ private final class Tap: @unchecked Sendable {
             arrived = Date()
             smooth += (db - smooth) * Float(min(1, length / 0.03))
             floor = min(smooth, floor + Float(length) * 1.5)
-            open = smooth > max(-62, floor + 6) ? 1.4 : open - length
+            if smooth > max(-62, floor + 6) {
+                open = 1.4
+                lastLoudness = Date()
+            } else { open -= length }
             held.append((buffer, false))
             guard open > 0 else {
                 // Half a second is kept, so the start of the next word isn't lost.

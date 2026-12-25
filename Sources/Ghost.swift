@@ -97,7 +97,7 @@ final class Ghost {
 
     private func glide(to end: CGPoint) async {
         guard let start = tip, !still else { return place(end) }
-        let length = hypot(end.x - start.x, end.y - start.y), time = min(0.42, 0.16 + length / 3500), began = Date()
+        let length = hypot(end.x - start.x, end.y - start.y), time = min(0.26, 0.1 + length / 6000), began = Date()
         while !Task.isCancelled {
             let part = min(1, Date().timeIntervalSince(began) / time), eased = part * part * (3 - 2 * part)
             // A slight curve, as a hand would do it.

@@ -38,6 +38,13 @@ for line in lines():
         say = json.dumps({"say": "ANSWER " * 60 if "essay" in first else first.capitalize() + ".", "action": None})
     elif "WRITEDOWN" in text:
         say = json.dumps({"say": "", "action": {"type": "dictate"}})
+    elif "didn't come to the front" in text:
+        say = json.dumps({"say": "not in front", "action": None})
+    elif "BATCH" in text:
+        nap = {"type": "wait", "seconds": 0}
+        say = json.dumps({"say": "", "action": nap, "then": [nap, nap], "done": "DONE" in text})
+    elif "FRONT" in text:
+        say = json.dumps({"say": "", "action": {"type": "open", "app": "Elsewhere"}, "then": [{"type": "wait", "seconds": 0}]})
     elif "VERSIONS" in text:
         say = json.dumps({"say": "got both" if "Other versions" in text and "seen" in text else "got one", "action": None})
     elif "action failed" in text:

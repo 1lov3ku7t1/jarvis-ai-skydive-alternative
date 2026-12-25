@@ -41,6 +41,8 @@ pub fn after_name(heard: &str, learned: &[&str]) -> Option<String> {
     let words = spoken_words(heard);
     let rest = |end: usize| Some(heard[end..].trim_matches(|c: char| c.is_whitespace() || is_punctuation(c)).to_string());
     if let Some((_, end, _)) = words.iter().find(|(_, _, word)| NAMES.contains(&word.as_str())) { return rest(*end) }
+    // The name, cut off.
+    if words.len() == 1 && ["jar", "jarv", "джар", "джарв"].contains(&words[0].2.as_str()) { return Some(String::new()) }
     let first = usize::from(words.first().is_some_and(|(_, _, word)| CALLS.contains(&word.as_str())));
     for start in [0, first] {
         let from = &words[start.min(words.len())..];

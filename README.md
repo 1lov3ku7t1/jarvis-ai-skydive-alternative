@@ -109,7 +109,7 @@ app, can go to Claude Code in Terminal, if you have it installed.
 ## Under the hood
 
 Swift for windows, sound and clicks (`Sources/`). Rust for the rules, the understanding of words and the AI requests
-(`core/`). Only Apple's frameworks and Rust's standard library, no packages. `./test.sh` runs 195 checks without internet
+(`core/`). Only Apple's frameworks and Rust's standard library, no packages. `./test.sh` runs 204 checks without internet
 and without costing anything.
 
 - Two of Apple's speech engines listen at once, and the AI works out from both what was really said. In 48 noisy

@@ -30,7 +30,26 @@ enum Eyes {
     /// Takes a picture of the display the pointer is on, without Jarvis's own window.
     static func look() async throws -> Shot {
         guard allowed else { throw Trouble("Jarvis needs Screen Recording permission. Open Setup to allow it.") }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        do { return try await picture(try await Displays.shared.list()) } catch {
+            // A display may have been unplugged since the list was made.
+            return try await picture(try await Displays.shared.list(fresh: true))
+        }
+    }
+
+    /// Asking macOS for this list takes up to half a second on a busy Mac, and it hardly ever changes.
+    private actor Displays {
+        static let shared = Displays()
+        private var kept: (content: SCShareableContent, when: Date)?
+
+        func list(fresh: Bool = false) async throws -> SCShareableContent {
+            if !fresh, let kept, Date().timeIntervalSince(kept.when) < 30 { return kept.content }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            kept = (content, Date())
+            return content
+        }
+    }
+
+    private static func picture(_ content: SCShareableContent) async throws -> Shot {
         let pointer = CGEvent(source: nil)?.location ?? .zero
         guard let display = content.displays.first(where: { $0.frame.contains(pointer) }) ?? content.displays.first else {
             throw Trouble("No display found.")
