@@ -22,12 +22,12 @@ and pay only that provider.
 
 ### Things to try
 
-> "Jarvis, close this tab."
-> "Search for new MrBeast videos."
-> "Open Notes and write: buy milk and eggs."
-> "Write Dana that I'm ten minutes late, but don't send it."
-> «Джарвис, поставь видео на паузу.»
-> "Go to sleep."
+- "Jarvis, close this tab."
+- "Search for new MrBeast videos."
+- "Open Notes and write: buy milk and eggs."
+- "Write Dana that I'm ten minutes late, but don't send it."
+- «Джарвис, поставь видео на паузу.»
+- "Go to sleep."
 
 ## Get started
 
