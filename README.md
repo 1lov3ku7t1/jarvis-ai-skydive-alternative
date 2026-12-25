@@ -1,8 +1,10 @@
 <p align="center"><img src="docs/banner.png" alt="Jarvis. Say it once. Your Mac does the clicking." width="100%"></p>
 
-<h1 align="center">Jarvis AI</h1>
-<h3 align="center">The open-source alternative to OpenAI Skydive for Mac. Talk to your Mac, and watch it do the work.</h3>
+<h1 align="center">Jarvis AI: the open-source Skydive alternative</h1>
+<h3 align="center">Talk to your Mac, and watch it do the work.</h3>
 <p align="center">Your own AI key. Your choice of AI. Your voice never leaves the Mac.</p>
+
+Looking for an alternative to OpenAI Skydive that is free, open, and works with the AI you choose? This is one.
 
 Say "Jarvis" and a task, then let go of the mouse. Jarvis looks at your screen, opens the app, clicks and types until
 the task is done, and you can follow its small cyan cursor while it works. The app is free. You bring your own API key
@@ -40,8 +42,8 @@ yourself. It takes a few minutes.
 3. Build it and move it to your Applications:
 
    ```sh
-   git clone https://github.com/1lov3ku7t1/jarvis-ai.git
-   cd jarvis-ai
+   git clone https://github.com/1lov3ku7t1/jarvis-ai-skydive-alternative.git
+   cd jarvis-ai-skydive-alternative
    ./build.sh
    cp -R build/Jarvis.app /Applications/
    open /Applications/Jarvis.app
@@ -88,7 +90,7 @@ app, can go to Claude Code in Terminal, if you have it installed.
 - **It needs broad access:** Microphone, Speech Recognition, Screen Recording and Accessibility.
 - **It is early.** One person made it, with the help of Claude Code. In daily use it has run on Claude. The connections to
   the other AIs follow their documentation and pass automated checks against a stand-in, but have not been tried with
-  real accounts yet. [Tell me](https://github.com/1lov3ku7t1/jarvis-ai/issues) if one doesn't work.
+  real accounts yet. [Tell me](https://github.com/1lov3ku7t1/jarvis-ai-skydive-alternative/issues) if one doesn't work.
 - Russian and the second speech engine need macOS 26, and Russian needs Apple's Russian dictation language on the Mac.
 
 ## Commands
