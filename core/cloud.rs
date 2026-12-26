@@ -23,6 +23,7 @@ pub fn request(input: &Json) -> Option<Json> {
     let turns = turns(input);
     let last = turns.len().checked_sub(1)?;
     let anthropic = input.str("format")? == "anthropic";
+    if input.str("format")? == "responses" { return Some(responses(input, &turns, model, system, picture, plain, effort)) }
     let mut messages = Vec::new();
     if !anthropic { messages.push(object([("role", text("system")), ("content", text(system))])) }
     for (index, turn) in turns.iter().enumerate() {
@@ -55,6 +56,54 @@ pub fn request(input: &Json) -> Option<Json> {
     Some(Json::Obj(body))
 }
 
+/// OpenAI's newer format, the only one a ChatGPT plan takes. It wants the whole conversation every time and stores nothing.
+fn responses(input: &Json, turns: &[Turn], model: &str, system: &str, picture: Option<&str>, plain: bool, effort: &str) -> Json {
+    let messages = turns.iter().enumerate().map(|(index, turn)| {
+        let mut parts = vec![object([("type", text(if turn.person { "input_text" } else { "output_text" })), ("text", text(turn.words))])];
+        if let Some(data) = picture.filter(|_| index + 1 == turns.len()) {
+            let mut image = vec![("type".to_string(), text("input_image")), ("image_url".into(), text(format!("data:image/jpeg;base64,{data}")))];
+            if let Some(detail) = input.str("detail").filter(|_| !plain) { image.push(("detail".into(), text(detail))) }
+            parts.push(Json::Obj(image));
+        }
+        object([("role", text(if turn.person { "user" } else { "assistant" })), ("content", Json::Arr(parts))])
+    }).collect();
+    let mut body = vec![("model".to_string(), text(model)), ("instructions".into(), text(system)), ("input".into(), Json::Arr(messages)), ("store".into(), Json::Bool(false)), ("stream".into(), Json::Bool(true))];
+    if !plain { body.push(("reasoning".into(), object([("effort", text(effort))]))) }
+    Json::Obj(body)
+}
+
+/// Puts the answer together from the events OpenAI streams. Only "response.completed" means it is whole.
+fn streamed(body: &str) -> Json {
+    let (mut words, mut done) = (String::new(), false);
+    for line in body.lines() {
+        let Some(event) = line.strip_prefix("data:").and_then(|data| Json::read(data.trim())) else { continue };
+        match event.str("type") {
+            Some("response.output_text.delta") => words.push_str(event.str("delta").unwrap_or("")),
+            Some("response.refusal.delta") => return problem("declined", ""),
+            Some("response.completed") => done = true,
+            Some("response.failed" | "error") => {
+                let error = event.get("response").and_then(|response| response.get("error")).or(event.get("error")).unwrap_or(&event);
+                return plan_problem(error.str("code").unwrap_or("")).unwrap_or_else(|| problem("failed", error.str("message").unwrap_or("")));
+            }
+            _ => {}
+        }
+    }
+    if !done { return problem("down", "") }
+    if words.trim().is_empty() { problem("empty", "") } else { object([("text", text(words))]) }
+}
+
+/// What can go wrong with a ChatGPT plan, by OpenAI's own codes.
+fn plan_problem(code: &str) -> Option<Json> {
+    Some(match code {
+        "subscription_sharing_usage_limit_exceeded" => problem("planUsed", ""),
+        "subscription_sharing_user_not_eligible" => problem("planNotEligible", ""),
+        "subscription_sharing_unsupported_capability" => problem("refused", ""),
+        "subscription_sharing_invalid_user" | "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => problem("badKey", ""),
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => problem("down", ""),
+        _ => return None,
+    })
+}
+
 fn problem(kind: &str, why: &str) -> Json {
     object([("error", text(kind)), ("why", text(why.chars().take(200).collect::<String>()))])
 }
@@ -68,7 +117,9 @@ fn complaint(body: &Json) -> String {
 
 /// {"text"} or {"error","why"}. `status` is the HTTP status.
 pub fn answer(status: f64, body: &str) -> Json {
+    if (200.0..300.0).contains(&status) && (body.starts_with("event:") || body.starts_with("data:")) { return streamed(body) }
     let json = Json::read(body).unwrap_or(Json::Null);
+    if let Some(known) = json.get("error").and_then(|error| error.str("code")).and_then(plan_problem) { return known }
     let why = complaint(&json);
     let lower = format!("{why} {}", json.get("error").map(Json::write).unwrap_or_default()).to_lowercase();
     let broke = ["insufficient_quota", "insufficient balance", "credit balance", "billing", "payment required", "exceeded your current quota"].iter().any(|sign| lower.contains(sign));
@@ -130,9 +181,10 @@ pub fn models(body: &str) -> Json {
     ];
     let mut found: Vec<(f64, String, String)> = Vec::new();
     for item in &list {
-        let Some(id) = item.str("id").or(item.str("name")) else { continue };
+        let Some(id) = item.str("id").or(item.str("slug")).or(item.str("name")) else { continue };
         let id = id.strip_prefix("models/").unwrap_or(id);
         let lower = id.to_lowercase();
+        if item.str("visibility").is_some_and(|shown| shown != "list") { continue }
         if OTHER.iter().any(|word| lower.contains(word)) || sees(item) == Some(false) || found.iter().any(|(_, known, _)| known == id) { continue }
         let name = item.str("display_name").or(item.str("name").filter(|name| !name.contains('/'))).unwrap_or(id);
         // Anthropic gives a date as text. Text dates sort like numbers once only the digits are left.

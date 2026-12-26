@@ -97,8 +97,8 @@ struct PerchView: View {
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(agent.phase == .listening ? "Finish speaking" : "Speak to Jarvis")
-            .help(agent.handsFree ? "Say “Jarvis” and what you need, or click" : "Click and say what you need")
+            .accessibilityLabel(agent.phase == .listening ? "Finish speaking" : "Speak to \(agent.name)")
+            .help(agent.handsFree ? "Say “\(agent.name)” and what you need, or click" : "Click and say what you need")
 
             if agent.typing { field }
             else if agent.phase == .thinking || agent.phase == .listening {
@@ -157,14 +157,14 @@ struct PerchView: View {
         Picker("Thinking", selection: $agent.effort) { ForEach(Agent.efforts, id: \.0) { Text($0.1).tag($0.0) } }
         Picker("What it may do", selection: $agent.mode) { ForEach(Mode.allCases, id: \.self) { Text($0.title).tag($0) } }
         Divider()
-        Toggle("Listen for “Jarvis”", isOn: $agent.handsFree)
+        Toggle("Listen for “\(agent.name)”", isOn: $agent.handsFree)
         Button("Teach it my voice…") { agent.teach() }
         Toggle("Show what it does with a second cursor", isOn: $agent.showsSteps)
         Picker("Speech language", selection: $agent.language) { ForEach(Ears.languages, id: \.id) { Text($0.name).tag($0.id) } }
         Divider()
-        Button("Setup…") { agent.showSetup = true }
+        Button("Name and setup…") { agent.showSetup = true }
         Button("Go to Sleep") { agent.sleep() }
-        Button("Close Jarvis") { NSApp.terminate(nil) }
+        Button("Close \(agent.name)") { NSApp.terminate(nil) }
     }
 
     private var field: some View {
@@ -178,8 +178,8 @@ struct PerchView: View {
 
     private func teach(_ count: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Say “Jarvis”").font(.system(size: 14, weight: .semibold))
-            Text("\(count + 1) of 3. Jarvis remembers how your Mac writes it, not your voice.").font(.system(size: 13)).foregroundStyle(.white.opacity(0.85))
+            Text("Say “\(agent.name)”").font(.system(size: 14, weight: .semibold))
+            Text("\(count + 1) of 3. \(agent.name) remembers how your Mac writes it, not your voice.").font(.system(size: 13)).foregroundStyle(.white.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
             Button("Cancel") { agent.stop() }.buttonStyle(QuietButton())
         }
@@ -195,6 +195,7 @@ struct PerchView: View {
             .frame(maxHeight: 220)
             if note.kind == .answer { ReplyField(agent: agent) }
             if note.needsKey { Button("AI and API keys…") { agent.note = nil; agent.showKeys = true }.buttonStyle(MainButton()) }
+            if note.usage { Button("Manage usage") { NSWorkspace.shared.open(KeyForm.usage) }.buttonStyle(MainButton()) }
             if note.signIn { Button("Sign in to Claude Code") { SetupCard.signIn() }.buttonStyle(MainButton()) }
         }
         .card("note", space)
@@ -236,7 +237,7 @@ private struct ReplyField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField("Reply", text: $agent.draft, prompt: Text(agent.phase == .listening ? "Just say it, or type" : "Say “Jarvis” and answer, or type").foregroundColor(.white.opacity(0.85)), axis: .vertical)
+            TextField("Reply", text: $agent.draft, prompt: Text(agent.phase == .listening ? "Just say it, or type" : "Say “\(agent.name)” and answer, or type").foregroundColor(.white.opacity(0.85)), axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...4).focused($focused)
                 .onSubmit { agent.sendTyped() }
             Button { agent.sendTyped() } label: { Image(systemName: "arrow.up").font(.system(size: 11, weight: .bold)).frame(width: 22, height: 22) }
@@ -302,45 +303,90 @@ private struct Wave: View {
     }
 }
 
-/// Shows which macOS permissions are on, and opens the right place to change them.
+/// A text box on glass. A click in it brings the keyboard to Jarvis.
+private struct Box<Field: View>: View {
+    var agent: Agent
+    @ViewBuilder var field: Field
+    var body: some View {
+        field.textFieldStyle(.plain).padding(.horizontal, 11).padding(.vertical, 8)
+            .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.35)))
+            .simultaneousGesture(TapGesture().onEnded { agent.takeKeyboard?() })
+    }
+}
+
+private func hint(_ text: String) -> Text { Text(text).foregroundColor(.white.opacity(0.7)) }
+
+/// The first thing people see: what to call it, which AI it uses, and what macOS must allow.
 struct SetupCard: View {
     @ObservedObject var agent: Agent
+    @State private var name = ""
+    @State private var problem = ""
+    @State private var changing = false
     @State private var sees = Eyes.allowed
     @State private var acts = Hands.allowed
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            row("Your AI", agent.service?.name ?? "Bring your own API key.", agent.service != nil, "Choose") { agent.showKeys = true }
-            row("Screen Recording", "To see your screen. Reopen Jarvis after.", sees) {
-                CGRequestScreenCaptureAccess()
-                Self.open("Privacy_ScreenCapture")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("1. Name").fontWeight(.semibold)
+                Box(agent: agent) { TextField("Name", text: $name, prompt: hint("Jarvis")).onSubmit { _ = keepName() } }
+                small(problem.isEmpty ? "It answers when you say this. Pick anything, such as Friday or Max." : problem, problem.isEmpty ? .white.opacity(0.85) : .ember)
             }
-            row("Accessibility", "To click and type for you.", acts) {
-                Hands.askForPermission()
-                Self.open("Privacy_Accessibility")
+            VStack(alignment: .leading, spacing: 8) {
+                if let service = agent.service, !changing {
+                    row("2. Your AI", "\(service.name), \(agent.model.name)", true) {}
+                    Button("Change") { changing = true }.buttonStyle(QuietButton())
+                } else {
+                    Text("2. Your AI").fontWeight(.semibold)
+                    KeyForm(agent: agent) { changing = false }
+                }
             }
-            Text("Say “Jarvis” and what you need, or press ⌃⌥Space. In Claude, the wing stays beside the search button, and you can drag it. In other apps, point at the camera. The microphone stays on to catch the name. Speech is turned into text on this Mac, and anything said before the name is dropped. Requests and screen pictures go to the AI you chose. To turn the microphone off, right-click the wing.")
-                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("3. Let it help").fontWeight(.semibold)
+                row("Screen Recording", "To see your screen. Reopen the app after.", sees) {
+                    CGRequestScreenCaptureAccess()
+                    Self.open("Privacy_ScreenCapture")
+                }
+                row("Accessibility", "To click and type for you.", acts) {
+                    Hands.askForPermission()
+                    Self.open("Privacy_Accessibility")
+                }
+            }
+            small("The microphone stays on to catch the name. Speech becomes text on this Mac, and what is said before the name is dropped. Requests and screen pictures go to your AI. The name and your key or sign-in are kept on this Mac.")
             HStack(spacing: 8) {
                 // Closing this card must never turn listening off. That is only in the menu, where it says so.
-                Button("Done") { agent.handsFree = true; agent.showSetup = false }.buttonStyle(MainButton())
-                Button("Teach it my voice") { agent.teach() }.buttonStyle(QuietButton())
+                Button("Done") { if keepName() { agent.handsFree = true; agent.showSetup = false } }.buttonStyle(MainButton())
+                Button("Teach it my voice") { if keepName() { agent.teach() } }.buttonStyle(QuietButton())
             }
         }
         .font(.system(size: 13))
+        .onAppear { name = agent.name }
+        .onChange(of: name) { problem = "" }
         .onReceive(clock) { _ in sees = Eyes.allowed; acts = Hands.allowed }
     }
 
-    private func row(_ name: String, _ why: String, _ on: Bool, _ label: String = "Allow", _ allow: @escaping () -> Void) -> some View {
+    private func keepName() -> Bool {
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { name = "Jarvis" }
+        problem = agent.rename(name) ?? ""
+        if problem.isEmpty, name != agent.name { name = agent.name }
+        return problem.isEmpty
+    }
+
+    private func small(_ text: String, _ color: Color = .white.opacity(0.85)) -> some View {
+        Text(text).font(.system(size: 12)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func row(_ name: String, _ why: String, _ on: Bool, _ allow: @escaping () -> Void) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).fontWeight(.semibold)
-                Text(why).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
+                small(why)
             }
             Spacer()
             if on { Image(systemName: "checkmark").foregroundStyle(Color.ember).accessibilityLabel("On") }
-            else { Button(label, action: allow).buttonStyle(QuietButton()) }
+            else { Button("Allow", action: allow).buttonStyle(QuietButton()) }
         }
     }
 
@@ -378,60 +424,86 @@ struct ModelPicker: View {
     private func items(_ models: [Model]) -> some View { ForEach(models, id: \.self) { Text($0.hint.isEmpty ? $0.name : "\($0.name), \($0.hint)").tag($0) } }
 }
 
-/// Where people add their own API key. The key goes to the Keychain and is never shown again.
+/// The card for changing the AI later.
 struct KeyCard: View {
     @ObservedObject var agent: Agent
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Your AI").font(.system(size: 14, weight: .semibold))
+            KeyForm(agent: agent) { agent.showKeys = false }
+        }.font(.system(size: 13))
+    }
+}
+
+/// Where people connect their own AI: with an account where the service allows it, else with an API key.
+/// Both go to the Keychain and are never shown again.
+struct KeyForm: View {
+    static let usage = URL(string: "https://chatgpt.com/settings/usage")!
+    @ObservedObject var agent: Agent
+    var close: () -> Void
     @State private var service = Service.claude
     @State private var key = ""
     @State private var address = UserDefaults.standard.string(forKey: "address") ?? ""
     @State private var problem = ""
     @State private var checking = false
+    @State private var linking = false
 
     private var connected: Bool { agent.service == service }
+    private var ready: Bool { agent.ready.contains(service) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Your AI").font(.system(size: 14, weight: .semibold))
-                Spacer()
-                Picker("AI", selection: $service) { ForEach(Service.offered) { Text($0.name).tag($0) } }.labelsHidden().fixedSize()
-            }
-            if service == .claudeCode {
-                Text("Uses the Claude Code login on this Mac. No key needed.").foregroundStyle(.white.opacity(0.85))
-            } else {
-                if service == .other { box { TextField("Address", text: $address, prompt: hint("https://… or http://localhost:11434/v1")) } }
-                box { SecureField("API key", text: $key, prompt: hint(agent.keys.key(service) == nil ? "Paste your API key" : "Saved. Paste a new one to change it")) }
-                Text(service == .other ? "For any service that speaks OpenAI's format. A model on this Mac needs no key." : "Kept in this Mac's Keychain and sent only to \(service.name). You pay \(service.name) for what you use.")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+            Picker("AI", selection: $service) { ForEach(Service.offered) { Text($0.name).tag($0) } }.labelsHidden().fixedSize()
+            switch service {
+            case .claudeCode: small("Uses the Claude Code login on this Mac. No key needed.")
+            case .chatgpt: small(ready ? "Using ChatGPT plan. Requests count toward your plan's usage." : "Signs in on OpenAI's page and uses your Plus or Pro plan. No key needed. The sign-in is kept in this Mac's Keychain.")
+            default:
+                if service == .openrouter, !ready { small("One account for Claude, ChatGPT, Gemini and many more. Connect it in the browser, or paste a key.") }
+                if service == .other { Box(agent: agent) { TextField("Address", text: $address, prompt: hint("https://… or http://localhost:11434/v1")).onSubmit { save() } } }
+                Box(agent: agent) { SecureField("API key", text: $key, prompt: hint(agent.keys.key(service) == nil ? "Paste your API key" : "Saved. Paste a new one to change it")).onSubmit { save() } }
+                small(service == .other ? "For any service that speaks OpenAI's format. A model on this Mac needs no key." : "Kept in this Mac's Keychain and sent only to \(service.name), which you pay for what you use.\(service == .claude ? " A Pro or Max plan can't be connected: Anthropic allows that only in its own apps." : "")")
             }
             if !problem.isEmpty { Text(problem).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.ember).fixedSize(horizontal: false, vertical: true) }
             if connected { ModelPicker(agent: agent).fixedSize() }
             HStack(spacing: 8) {
-                if connected, key.isEmpty { Button("Done") { agent.showKeys = false }.buttonStyle(MainButton()) } else {
-                    Button(checking ? "Checking…" : agent.ready.contains(service) && key.isEmpty ? "Use" : "Save") { save() }.buttonStyle(MainButton()).disabled(checking)
+                if linking {
+                    Text("Waiting for the browser…").foregroundStyle(.white.opacity(0.85))
+                    Button("Cancel") { agent.signIn.cancel() }.buttonStyle(QuietButton())
+                } else {
+                    if connected, key.isEmpty { Button("Done") { close() }.buttonStyle(MainButton()) }
+                    else if service.signsIn, !ready, key.isEmpty { Button(service == .chatgpt ? "Continue with ChatGPT" : "Connect in browser") { link() }.buttonStyle(MainButton()) }
+                    else { Button(checking ? "Checking…" : ready && key.isEmpty ? "Use" : "Save") { save() }.buttonStyle(MainButton()).disabled(checking) }
+                    if service == .chatgpt, ready {
+                        Button("Manage usage") { NSWorkspace.shared.open(Self.usage) }.buttonStyle(QuietButton())
+                    } else if !service.signsIn, let page = service.keyPage, agent.keys.key(service) == nil { Button("Get a key") { NSWorkspace.shared.open(page) }.buttonStyle(QuietButton()) }
+                    if service != .claudeCode, ready { Button(service == .chatgpt ? "Sign out" : "Delete key") { agent.forgetKey(service) }.buttonStyle(QuietButton()) }
                 }
-                if let page = service.keyPage, agent.keys.key(service) == nil { Button("Get a key") { NSWorkspace.shared.open(page) }.buttonStyle(QuietButton()) }
-                if service != .claudeCode, agent.ready.contains(service) { Button("Delete key") { agent.forgetKey(service) }.buttonStyle(QuietButton()) }
             }
         }
-        .font(.system(size: 13))
         .onAppear { service = agent.service ?? .claude }
-        .onChange(of: service) { problem = ""; key = "" }
+        .onDisappear { agent.signIn.cancel() }
+        .onChange(of: service) { problem = ""; key = ""; agent.signIn.cancel() }
     }
 
-    private func hint(_ text: String) -> Text { Text(text).foregroundColor(.white.opacity(0.7)) }
+    private func small(_ text: String) -> some View {
+        Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+    }
 
-    private func box(@ViewBuilder _ field: () -> some View) -> some View {
-        field().textFieldStyle(.plain).onSubmit { save() }
-            .padding(.horizontal, 11).padding(.vertical, 8)
-            .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.35)))
-            .simultaneousGesture(TapGesture().onEnded { agent.takeKeyboard?() })
+    private func link() {
+        linking = true
+        problem = ""
+        let chosen = service
+        Task {
+            let wrong = await agent.link(chosen)
+            linking = false
+            if service == chosen { problem = wrong ?? "" }
+            if wrong == nil { close() }
+        }
     }
 
     private func save() {
         guard !checking else { return }
-        if key.isEmpty, service != .other, agent.use(service) { return problem = "" }
+        if key.isEmpty, service != .other, agent.use(service) { problem = ""; return close() }
         checking = true
         problem = ""
         let typed = key, chosen = service
@@ -439,7 +511,7 @@ struct KeyCard: View {
             let wrong = await agent.connect(chosen, key: typed, address: address)
             checking = false
             problem = wrong ?? ""
-            if wrong == nil { key = "" }
+            if wrong == nil { key = ""; close() }
         }
     }
 }

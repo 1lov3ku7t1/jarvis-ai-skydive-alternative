@@ -4,9 +4,16 @@ import Foundation
 
 /// Finds Jarvis's name in what was heard, so the rest can be treated as a request.
 enum WakeWord {
+    /// What the person calls it. Everyone may choose their own.
+    static var name = clean(UserDefaults.standard.string(forKey: "assistantName") ?? "") ?? "Jarvis"
+
+    /// The name as it will be used, or nil when it can't be one.
+    static func clean(_ name: String) -> String? { Core.call("checkName", ["text": name])?["text"] as? String }
+    static func problem(_ name: String) -> String? { Core.call("checkName", ["text": name])?["why"] as? String }
+
     /// What follows the name, or nil when the name wasn't said. Empty means only the name was said.
     /// `learned` holds what macOS wrote when this person said the name.
-    static func request(in text: String, learned: [String] = []) -> String? { Core.call("name", ["text": text, "learned": learned])?["text"] as? String }
+    static func request(in text: String, learned: [String] = []) -> String? { Core.call("name", ["text": text, "learned": learned, "name": name])?["text"] as? String }
 
     /// What to remember from someone saying the name, or nil when it is too ordinary a word to wake up to.
     static func learnable(_ text: String) -> String? { Core.call("learn", ["text": text])?["text"] as? String }
@@ -33,6 +40,30 @@ func isUnfinished(_ text: String, reply: Bool = false) -> Bool { Core.call("unfi
 
 /// The app to open, when opening it is all that was asked.
 func appToOpen(_ text: String, from apps: [String]) -> String? { Core.call("opens", ["text": text, "apps": apps])?["text"] as? String }
+
+/// A command that needs no AI: it happens at once.
+enum Quick: Equatable {
+    case keys(String)
+    case scroll(Double)
+    case go(URL)
+    case sound(String)
+
+    init?(_ text: String, browser: Bool, playing: Bool) {
+        guard let found = Core.call("quick", ["text": text, "browser": browser, "playing": playing]) else { return nil }
+        switch found["kind"] as? String {
+        case "keys": self = .keys(found["keys"] as? String ?? "")
+        case "scroll": self = .scroll((found["down"] as? NSNumber)?.doubleValue ?? 0)
+        case "go": guard let url = (found["address"] as? String).flatMap(URL.init(string:)) else { return nil }; self = .go(url)
+        case "sound": self = .sound(found["what"] as? String ?? "")
+        default: return nil
+        }
+    }
+
+    static let browsers: Set<String> = [
+        "com.apple.Safari", "com.google.Chrome", "com.google.Chrome.canary", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser", "company.thebrowser.dia",
+        "com.operasoftware.Opera", "com.operasoftware.OperaGX", "com.vivaldi.Vivaldi", "ru.yandex.desktop.yandex-browser", "org.chromium.Chromium", "com.openai.atlas", "ai.perplexity.comet", "app.zen-browser.zen", "com.kagi.kagimacOS",
+    ]
+}
 
 /// "stop" or "undo" when the words steer writing mode, else nothing.
 func writingCommand(_ text: String) -> String { Core.call("writing", ["text": text])?["kind"] as? String ?? "" }

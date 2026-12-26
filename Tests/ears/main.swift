@@ -5,8 +5,10 @@ import AVFoundation
 let arguments = CommandLine.arguments
 let started = Date()
 var lines: [String] = []
+/// When the last word of the recording was over, known once it was played that far.
+var spoken: Date?
 func note(_ line: String) {
-    lines.append(String(format: "%5.1f  ", Date().timeIntervalSince(started)) + line)
+    lines.append(String(format: "%6.2f  ", Date().timeIntervalSince(started)) + (spoken.map { String(format: "%+.2f after the last word  ", Date().timeIntervalSince($0)) } ?? "") + line)
     try? lines.joined(separator: "\n").write(toFile: arguments[1], atomically: true, encoding: .utf8)
 }
 if arguments[2] == "live" {
@@ -29,6 +31,8 @@ let file = try! AVAudioFile(forReading: URL(fileURLWithPath: arguments[5]))
 let sound = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
 try! file.read(into: sound)
 
+let samples = sound.floatChannelData![0], lastLoud = (0..<Int(sound.frameLength)).last { abs(samples[$0]) > 0.02 } ?? 0
+
 let ears = Ears()
 var fed = false
 ears.recording = { receive in
@@ -45,6 +49,7 @@ ears.recording = { receive in
                 buffer.floatChannelData![0][i] = (place >= 0 && place < total ? sound.floatChannelData![0][place] * gain : 0) + Float.random(in: -0.0005...0.0005)
             }
             receive(buffer)
+            if at <= lastLoud + quiet, at + size > lastLoud + quiet { DispatchQueue.main.async { spoken = Date() } }
             at += size
             next += Double(size) / rate
             Thread.sleep(until: next)

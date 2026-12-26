@@ -36,20 +36,17 @@ fn spoken_words(heard: &str) -> Vec<(usize, usize, String)> {
 }
 
 /// What follows Jarvis's name, or None when the name wasn't said. Empty means only the name was said.
-/// `learned` holds what the engine wrote when this person said the name.
-pub fn after_name(heard: &str, learned: &[&str]) -> Option<String> {
+/// `learned` holds what the engine wrote when this person said the name. `name` is what the person calls it.
+pub fn after_name(heard: &str, learned: &[&str], name: &str) -> Option<String> {
     let words = spoken_words(heard);
+    if !is_first_name(name) { return after_other_name(heard, &words, learned, name) }
     let rest = |end: usize| Some(heard[end..].trim_matches(|c: char| c.is_whitespace() || is_punctuation(c)).to_string());
     if let Some((_, end, _)) = words.iter().find(|(_, _, word)| NAMES.contains(&word.as_str())) { return rest(*end) }
     // The name, cut off.
     if words.len() == 1 && ["jar", "jarv", "джар", "джарв"].contains(&words[0].2.as_str()) { return Some(String::new()) }
-    let first = usize::from(words.first().is_some_and(|(_, _, word)| CALLS.contains(&word.as_str())));
-    for start in [0, first] {
-        let from = &words[start.min(words.len())..];
-        for name in learned {
-            let name = spoken_words(name);
-            if !name.is_empty() && name.len() <= from.len() && name.iter().zip(from).all(|(a, b)| a.2 == b.2) { return rest(from[name.len() - 1].1) }
-        }
+    for start in starts(&words) {
+        let from = &words[start..];
+        if let Some(end) = after_learned(from, learned) { return rest(end) }
         if let Some((_, end, word)) = from.first() {
             if SOUNDS_LIKE.contains(&word.as_str()) { return rest(*end) }
         }
@@ -57,19 +54,110 @@ pub fn after_name(heard: &str, learned: &[&str]) -> Option<String> {
     None
 }
 
+/// The name may stand first, or after a word like "hey".
+fn starts(words: &[(usize, usize, String)]) -> [usize; 2] {
+    [0, usize::from(words.first().is_some_and(|(_, _, word)| CALLS.contains(&word.as_str())))]
+}
+
+fn after_learned(from: &[(usize, usize, String)], learned: &[&str]) -> Option<usize> {
+    learned.iter().map(|name| spoken_words(name)).find(|name| !name.is_empty() && name.len() <= from.len() && name.iter().zip(from).all(|(a, b)| a.2 == b.2)).map(|name| from[name.len() - 1].1)
+}
+
+/// The name it came with, whose misspellings are known from recordings.
+fn is_first_name(name: &str) -> bool {
+    ["", "jarvis", "джарвис"].contains(&name.trim().to_lowercase().as_str())
+}
+
+/// Roughly how a name sounds, in one spelling for both alphabets: "Макс" and "Max" are the same, and so are "Maga" and "Мага".
+fn sound(name: &str) -> String {
+    let mut latin = String::new();
+    for c in plain_case(name).chars().filter(|c| c.is_alphabetic()) {
+        latin.push_str(match c {
+            'а' => "a", 'б' => "b", 'в' => "v", 'г' => "g", 'д' => "d", 'е' | 'э' => "e", 'ж' => "zh", 'з' => "z", 'и' | 'й' | 'ы' => "i", 'к' => "k", 'л' => "l", 'м' => "m", 'н' => "n",
+            'о' => "o", 'п' => "p", 'р' => "r", 'с' => "s", 'т' => "t", 'у' => "u", 'ф' => "f", 'х' => "h", 'ц' => "ts", 'ч' => "ch", 'ш' | 'щ' => "sh", 'ю' => "iu", 'я' => "ia", 'ъ' | 'ь' => "",
+            'é' | 'è' | 'ê' | 'ë' => "e", 'á' | 'à' | 'â' | 'ä' => "a", 'ó' | 'ö' | 'ô' => "o", 'ú' | 'ü' | 'û' => "u", 'í' | 'ï' | 'î' => "i",
+            other => { latin.push(other); continue }
+        });
+    }
+    for (from, to) in [("dzh", "j"), ("ph", "f"), ("ch", "4"), ("ck", "k"), ("ce", "se"), ("ci", "si"), ("cy", "si"), ("c", "k"), ("4", "ch"), ("qu", "kv"), ("q", "k"), ("x", "ks"), ("w", "v"), ("ee", "i"), ("oo", "u"), ("y", "i")] {
+        latin = latin.replace(from, to);
+    }
+    let mut out = String::new();
+    for c in latin.chars() { if !out.ends_with(c) { out.push(c) } }
+    out
+}
+
+/// How many letters must change to turn one word into the other.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut corner = i;
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let next = (corner + usize::from(x != *y)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// Whether the engine may have meant the name. The shorter it is, the closer it must be, or everyday words would wake Jarvis.
+fn close(heard: &str, name: &str, letters: usize) -> bool {
+    let bones = |text: &str| text.chars().filter(|c| !"aeiou".contains(*c)).collect::<String>();
+    let (apart, length) = (distance(heard, name), name.chars().count().min(letters));
+    apart == 0 || length >= 4 && (apart == 1 && bones(heard) == bones(name) || heard.strip_suffix('s') == Some(name))
+        || length >= 6 && apart == 1 || length >= 7 && apart == 2 && heard.chars().next() == name.chars().next()
+}
+
+/// A name the person chose. Said clearly it counts anywhere; something close to it only at the start.
+fn after_other_name(heard: &str, words: &[(usize, usize, String)], learned: &[&str], name: &str) -> Option<String> {
+    let rest = |end: usize| Some(heard[end..].trim_matches(|c: char| c.is_whitespace() || is_punctuation(c)).to_string());
+    let (target, parts) = (sound(name), spoken_words(name).len());
+    if target.is_empty() { return None }
+    let joined = |from: usize, count: usize| (from + count <= words.len()).then(|| sound(&words[from..from + count].iter().map(|word| word.2.as_str()).collect::<String>()));
+    for start in 0..words.len() {
+        if joined(start, parts).is_some_and(|said| said == target) { return rest(words[start + parts - 1].1) }
+    }
+    for start in starts(words) {
+        if let Some(end) = after_learned(&words[start.min(words.len())..], learned) { return rest(end) }
+        // An unusual name may come out as one word more or less.
+        for count in [parts, parts + 1, parts - 1] {
+            if count > 0 && joined(start, count).is_some_and(|said| close(&said, &target, name.chars().filter(|c| c.is_alphabetic()).count())) { return rest(words[start + count - 1].1) }
+        }
+    }
+    None
+}
+
+/// The name as it will be used, or why it can't be one.
+pub fn check_name(name: &str) -> Result<String, &'static str> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (words, letters) = (spoken_words(&name), name.chars().filter(|c| c.is_alphabetic()).count());
+    if letters == 0 { return Err("Type a name first.") }
+    if name.chars().any(|c| !(c.is_alphabetic() || c == ' ' || c == '-' || c == '\'')) { return Err("Use letters only, because the name is recognised by its sound.") }
+    if letters < 3 { return Err("That is too short to hear reliably. Use at least three letters.") }
+    if letters > 24 || words.len() > 3 { return Err("That is too long. Use one to three short words.") }
+    if short_reply(&name) != "request" || words.len() == 1 && (EVERYDAY.contains(&words[0].2.as_str()) || CALLS.contains(&words[0].2.as_str()) || OPEN_ENDED.contains(&words[0].2.as_str())) {
+        return Err("People say that all the time, so it would wake up by mistake. Pick a rarer name.")
+    }
+    Ok(name)
+}
+
+const EVERYDAY: [&str; 30] = [
+    "the", "a", "i", "it", "is", "this", "that", "that's", "what", "what's", "and", "you", "yes", "no", "so", "hey", "hi", "hello", "open", "okay",
+    "ok", "stop", "yeah", "just", "to", "was", "he", "she", "there's", "well",
+];
+
 /// Whether what was heard while learning may stand for the name. Everyday words may not, or Jarvis would wake all the time.
 pub fn can_learn(heard: &str) -> Option<String> {
-    const COMMON: [&str; 30] = [
-        "the", "a", "i", "it", "is", "this", "that", "that's", "what", "what's", "and", "you", "yes", "no", "so", "hey", "hi", "hello", "open", "okay",
-        "ok", "stop", "yeah", "just", "to", "was", "he", "she", "there's", "well",
-    ];
     let mut words: Vec<String> = spoken_words(heard).into_iter().map(|word| word.2).collect();
     if words.len() > 1 && CALLS.contains(&words[0].as_str()) { words.remove(0); }
     // Said twice in one go counts once.
     if words.len() == 2 && words[0] == words[1] { words.pop(); }
     let fits = match words.len() {
-        1 => words[0].chars().count() >= 4 && !COMMON.contains(&words[0].as_str()),
-        2 | 3 => words.iter().any(|word| word.chars().count() >= 4 && !COMMON.contains(&word.as_str())) && words.iter().map(|word| word.chars().count()).sum::<usize>() >= 7,
+        1 => words[0].chars().count() >= 4 && !EVERYDAY.contains(&words[0].as_str()),
+        2 | 3 => words.iter().any(|word| word.chars().count() >= 4 && !EVERYDAY.contains(&word.as_str())) && words.iter().map(|word| word.chars().count()).sum::<usize>() >= 7,
         _ => false,
     };
     (fits && short_reply(heard) == "request").then(|| words.join(" "))
@@ -90,17 +178,18 @@ pub fn short_reply(heard: &str) -> &'static str {
     }
 }
 
+const OPEN_ENDED: [&str; 104] = [
+    "закрой", "запиши", "что", "чтобы", "мне", "это", "эту", "этот", "с", "к", "по", "для", "не", "как", "а", "но", "потом", "у", "о", "из", "за", "от", "до", "где",
+    "покажи", "сделай", "создай", "нажми", "отправь", "запусти",
+    "and", "or", "but", "then", "the", "a", "an", "my", "your", "this", "to", "of", "in", "on", "at", "for", "from", "with", "into", "about", "by", "as",
+    "is", "are", "was", "that", "which", "if", "when", "because", "so", "not", "don't", "please", "can", "could", "you", "i", "want", "need", "would",
+    "open", "close", "write", "type", "find", "click", "press", "show", "make", "create", "build", "send", "delete", "move", "rename", "search", "go",
+    "use", "using", "switch", "um", "uh", "like", "me", "it's", "и", "или", "в", "на", "открой", "напиши", "найди", "удали",
+];
+
 /// Whether the words so far clearly want more, as in "open" or "write a note to". Jarvis starts early only when they don't.
 /// A single word says too little to start on, unless it answers a question.
 pub fn unfinished(heard: &str, reply: bool) -> bool {
-    const OPEN_ENDED: [&str; 104] = [
-        "закрой", "запиши", "что", "чтобы", "мне", "это", "эту", "этот", "с", "к", "по", "для", "не", "как", "а", "но", "потом", "у", "о", "из", "за", "от", "до", "где",
-        "покажи", "сделай", "создай", "нажми", "отправь", "запусти",
-        "and", "or", "but", "then", "the", "a", "an", "my", "your", "this", "to", "of", "in", "on", "at", "for", "from", "with", "into", "about", "by", "as",
-        "is", "are", "was", "that", "which", "if", "when", "because", "so", "not", "don't", "please", "can", "could", "you", "i", "want", "need", "would",
-        "open", "close", "write", "type", "find", "click", "press", "show", "make", "create", "build", "send", "delete", "move", "rename", "search", "go",
-        "use", "using", "switch", "um", "uh", "like", "me", "it's", "и", "или", "в", "на", "открой", "напиши", "найди", "удали",
-    ];
     let heard = plain_case(heard);
     let words: Vec<&str> = heard.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|word| !word.is_empty()).collect();
     words.last().is_none_or(|word| OPEN_ENDED.contains(word)) || words.len() < 2 && !reply

@@ -8,6 +8,8 @@ enum BrainError: Error, Equatable {
     case failed(String)
     /// The service refused the person's API key.
     case badKey(String)
+    /// A ChatGPT plan has reached its limit.
+    case planUsed
 
     var message: String {
         switch self {
@@ -15,6 +17,7 @@ enum BrainError: Error, Equatable {
         case .needsLogin: return "Claude Code is signed out. Sign in, then try again."
         case .stopped: return "Stopped."
         case .timedOut: return "Claude took too long to answer. Try again."
+        case .planUsed: return "Your ChatGPT plan has reached its limit for now. Wait until it resets, or pick another AI."
         case .failed(let why), .badKey(let why): return why
         }
     }

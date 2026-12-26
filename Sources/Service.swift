@@ -6,7 +6,10 @@ enum Service: String, CaseIterable, Identifiable {
     /// Claude Code's own login on this Mac. Offered only where someone switched it on for themselves:
     /// `defaults write local.kestrel.app claudeCode -bool true`
     case claudeCode
-    case claude, openai, deepseek, gemini, grok, mistral, openrouter
+    case claude
+    /// A ChatGPT plan, through OpenAI's own sign-in.
+    case chatgpt
+    case openai, deepseek, gemini, grok, mistral, openrouter
     /// Anything that speaks OpenAI's format, such as a model on this Mac.
     case other
 
@@ -18,6 +21,7 @@ enum Service: String, CaseIterable, Identifiable {
         switch self {
         case .claudeCode: return "Claude Code"
         case .claude: return "Claude"
+        case .chatgpt: return "ChatGPT account"
         case .openai: return "ChatGPT (OpenAI)"
         case .deepseek: return "DeepSeek"
         case .gemini: return "Gemini"
@@ -32,7 +36,7 @@ enum Service: String, CaseIterable, Identifiable {
     var address: String? {
         switch self {
         case .claude: return "https://api.anthropic.com/v1"
-        case .openai: return "https://api.openai.com/v1"
+        case .openai, .chatgpt: return "https://api.openai.com/v1"
         case .deepseek: return "https://api.deepseek.com"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai"
         case .grok: return "https://api.x.ai/v1"
@@ -52,22 +56,25 @@ enum Service: String, CaseIterable, Identifiable {
         case .grok: return URL(string: "https://console.x.ai")
         case .mistral: return URL(string: "https://console.mistral.ai/api-keys")
         case .openrouter: return URL(string: "https://openrouter.ai/settings/keys")
-        case .claudeCode, .other: return nil
+        case .claudeCode, .chatgpt, .other: return nil
         }
     }
 
+    /// Connects through the browser instead of a pasted key. Anthropic doesn't allow other apps to offer a Claude sign-in.
+    var signsIn: Bool { self == .chatgpt || self == .openrouter }
     var isAnthropic: Bool { self == .claude }
     /// Gemini gives places in a picture as thousandths of its width and height, everyone else in pixels.
     var countsInThousandths: Bool { self == .gemini }
     /// OpenAI shrinks pictures unless told not to, and then clicks land beside their target.
-    var pictureDetail: String? { self == .openai ? "original" : nil }
+    var pictureDetail: String? { self == .openai || self == .chatgpt ? "original" : nil }
 
     /// "Switch to ChatGPT", also as speech engines write it.
     var spoken: [String] {
         switch self {
         case .claudeCode: return ["claude code"]
         case .claude: return ["claude", "cloud", "клод", "клауд"]
-        case .openai: return ["chatgpt", "chat gpt", "openai", "open ai", "чат гпт", "чатгпт", "чат джипити"]
+        case .chatgpt: return ["chatgpt", "chat gpt", "чат гпт", "чатгпт", "чат джипити"]
+        case .openai: return ["openai", "open ai", "chatgpt", "chat gpt", "чат гпт", "чатгпт", "чат джипити"]
         case .deepseek: return ["deepseek", "deep seek", "дипсик", "дип сик"]
         case .gemini: return ["gemini", "джемини", "гемини"]
         case .grok: return ["grok", "grock", "грок"]
@@ -99,8 +106,10 @@ struct Keychain: KeyStore {
     }
 
     func save(_ key: String, _ service: Service) -> Bool {
-        remove(service)
         var query = query(service)
+        // Changed in place, so a key is never lost halfway.
+        if SecItemUpdate(query as CFDictionary, [kSecValueData: Data(key.utf8)] as CFDictionary) == errSecSuccess { return true }
+        remove(service)
         query[kSecValueData] = Data(key.utf8)
         query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly // Never synced to another device.
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
@@ -114,7 +123,8 @@ struct Keychain: KeyStore {
 final class CloudBrain: Thinker, @unchecked Sendable {
     let service: Service
     private let address: URL
-    private let key: String
+    /// The key, or for a ChatGPT account the pass that is valid right now.
+    private let key: () async throws -> String
     private let lock = NSLock()
     private var turns: [[String: Any]] = []
     private var current: Task<(Data, URLResponse), Error>?
@@ -125,7 +135,7 @@ final class CloudBrain: Thinker, @unchecked Sendable {
     private final class Guard: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
-    private static let session: URLSession = {
+    static let session: URLSession = {
         let setup = URLSessionConfiguration.ephemeral
         setup.httpCookieStorage = nil
         setup.urlCache = nil
@@ -135,15 +145,18 @@ final class CloudBrain: Thinker, @unchecked Sendable {
     }()
 
     /// nil for an address that is neither encrypted nor on this Mac.
-    init?(_ service: Service, address: String, key: String) {
+    convenience init?(_ service: Service, address: String, key: String) { self.init(service, address: address) { key } }
+
+    init?(_ service: Service, address: String, pass: @escaping () async throws -> String) {
         let clean = address.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n"))
         guard Core.call("address", ["text": clean])?["safe"] as? Bool == true, let url = URL(string: clean) else { return nil }
         self.service = service
         self.address = url
-        self.key = key
+        key = pass
     }
 
     private func call(_ path: String, _ body: Data? = nil) async throws -> (status: Int, body: String) {
+        let key = try await key()
         var request = URLRequest(url: address.appendingPathComponent(path))
         if service.isAnthropic {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
@@ -208,17 +221,20 @@ final class CloudBrain: Thinker, @unchecked Sendable {
             let part = turns.suffix(24)
             return Array(part.drop { $0["person"] as? Bool != true })
         }
-        guard let body = Core.call("request", ["format": service.isAnthropic ? "anthropic" : "openai", "model": setup.model, "system": setup.systemPrompt, "effort": setup.effort,
+        guard let body = Core.call("request", ["format": service.isAnthropic ? "anthropic" : service == .chatgpt ? "responses" : "openai", "model": setup.model, "system": setup.systemPrompt, "effort": setup.effort,
                                               "turns": recent, "jpeg": jpeg?.base64EncodedString(), "detail": service.pictureDetail, "plain": plain]) else {
             throw BrainError.failed("The request couldn't be prepared.")
         }
-        let answer = try await call(service.isAnthropic ? "messages" : "chat/completions", Core.encode(body))
+        let answer = try await call(service.isAnthropic ? "messages" : service == .chatgpt ? "responses" : "chat/completions", Core.encode(body))
         return Core.call("answer", ["status": answer.status, "text": answer.body])
     }
 
     private func problem(_ answer: [String: Any]?, picture: Bool = false) -> BrainError {
         let why = answer?["why"] as? String ?? "", more = why.isEmpty ? "" : " It says: \(why)"
         switch answer?["error"] as? String {
+        case "badKey" where service == .chatgpt: return Plan.signedOut
+        case "planUsed": return .planUsed
+        case "planNotEligible": return .failed("This ChatGPT account can't be used in other apps. It needs a Plus or Pro plan. You can use an API key instead.")
         case "badKey": return .badKey("\(service.name) didn't accept the API key. Check it, or make a new one.")
         case "noCredit": return .failed("Your \(service.name) account has no credit left. Add some on its website, then try again.")
         case "busy": return .failed("\(service.name) is busy, or you reached its limit. Try again in a moment.")

@@ -2,7 +2,7 @@ import AppKit
 
 // Checks how Jarvis behaves, with a stand-in for Claude. With "show", a state and a file, it saves a picture of the bar instead.
 signal(SIGPIPE, SIG_IGN)
-UserDefaults.standard.setVolatileDomain(["mode": "", "handsFree": false, "showsSteps": true, "jarvisNames": [String]()], forName: UserDefaults.argumentDomain)
+UserDefaults.standard.setVolatileDomain(["mode": "", "handsFree": false, "showsSteps": true, "jarvisNames": [String](), "assistantName": ""], forName: UserDefaults.argumentDomain)
 @MainActor func makeAgent() -> Agent { Agent(brain: Brain(executable: CommandLine.arguments[1], timeout: 5)) }
 
 @MainActor func run() async -> Int32 {
@@ -130,6 +130,8 @@ UserDefaults.standard.setVolatileDomain(["mode": "", "handsFree": false, "showsS
     check("old words are taken off, new ones stay", Ears.newWords("Джарвис открой Клауд закрой эту вкладку найди видео", after: "Джарвис открой Клауд", reported: told) == "найди видео" && Ears.newWords("Джарвис открой Клауд найди видео", after: "Джарвис открой Клауд", reported: []) == "найди видео")
     check("the same command may be given twice", Ears.newWords("закрой эту вкладку", after: "закрой эту вкладку", reported: told) == "закрой эту вкладку" && Ears.newWords("закрой эту вкладку закрой эту вкладку", after: "", reported: told) == "закрой эту вкладку")
     check("a new sentence is left alone", Ears.newWords("open the calendar", after: "open Notes", reported: ["open", "notes"]) == "open the calendar")
+    check("the engine that is ahead counts, unless it heard something else", Ears.ahead("close this", "Close this tab.") == "Close this tab." && Ears.ahead("close this tab", "close this") == "close this tab" && Ears.ahead("close this tab", "clothes this tab now") == "close this tab")
+    check("a misheard name is cut off", Ears.withoutMisheardName("Hey Margo open YouTube", "Open YouTube.") == "open YouTube" && Ears.withoutMisheardName("open YouTube", nil) == "open YouTube" && Ears.withoutMisheardName("write to Margo", "close it") == "write to Margo")
     // Several steps at once.
     var looks = 0
     let see = agent.look
@@ -189,6 +191,30 @@ UserDefaults.standard.setVolatileDomain(["mode": "", "handsFree": false, "showsS
     check("no key ever lands in the settings", !UserDefaults.standard.dictionaryRepresentation().values.contains { "\($0)" == "k" })
     check("the instructions fit the AI", Agent.instructions(.all, thousandths: true, code: false).contains("0 to 1000") && !Agent.instructions(.all, code: false).contains("\"code\"") && Agent.instructions(.all, code: true).contains("\"code\" hands") && Agent.instructions(.all, code: true).contains("are pixels") && !Agent.instructions(.all).contains("\\("))
     fresh.stop(); UserDefaults.standard.removeObject(forKey: "service")
+    // A name of one's own.
+    var restarted = 0
+    agent.nameChanged = { restarted += 1 }
+    let refused = agent.rename("stop"), still = agent.name
+    let took = agent.rename(" MAGA ")
+    check("takes a new name, forgets how the old one sounded, and answers to it", refused != nil && still == "Jarvis" && took == nil && agent.name == "MAGA" && agent.names.isEmpty && restarted == 1 && Agent.instructions(.all).contains("You are MAGA,") && WakeWord.request(in: "MAGA open Notes") == "open Notes")
+    agent.rename("MAGA"); agent.rename("Jarvis")
+    check("the same name changes nothing", restarted == 2)
+    UserDefaults.standard.removeObject(forKey: "assistantName")
+    // Commands without the AI.
+    var sites: [String] = [], scrolled: [Double] = []
+    agent.openSite = { sites.append($0.absoluteString); return true }; agent.scrollPage = { scrolled.append($0) }
+    agent.frontID = { "com.google.Chrome" }; agent.mode = .all; agent.mayAct = { true }
+    let logged = agent.log.count
+    agent.hear(.listening); agent.hear(.partial("open YouTube and search for cats")); await wait(); agent.hear(.heard("open YouTube and search for cats"))
+    check("searches at once, once, without the AI", sites == ["https://www.youtube.com/results?search_query=cats"] && agent.note == nil && agent.log.dropFirst(logged).filter { $0.hasPrefix("at once") }.count == 1)
+    agent.hear(.heard("scroll down")); await wait()
+    check("scrolls at once", scrolled == [650])
+    agent.otherHearings = { _ in ["open YouTube and search for hats"] }
+    agent.hear(.heard("open YouTube and search for cats")); await wait()
+    check("when the engines disagree the AI decides", sites.count == 1 && agent.note != nil)
+    agent.otherHearings = { _ in [] }; agent.mode = .ask; agent.hear(.heard("open YouTube")); await wait()
+    check("asking mode stays asking mode", sites.count == 1)
+    agent.mode = .auto; agent.mayAct = { Hands.allowed }; agent.stop()
     // Sleep.
     agent.setEars = { on, _ in hands = on }
     agent.handsFree = true; agent.docked = true
@@ -321,23 +347,23 @@ final class NoKeys: KeyStore { func key(_ service: Service) -> String? { nil }; 
 /// With "photo:" before the state, the page behind is a picture, for the README.
 @MainActor func show(_ asked: String) {
     let photo = asked.hasPrefix("photo:"), state = asked.replacingOccurrences(of: "photo:", with: "")
-    if state == "newkey" { UserDefaults.standard.removeObject(forKey: "service") }
-    let agent = state == "newkey" ? Agent(keys: NoKeys()) : makeAgent()
-    agent.showSetup = state == "setup"
+    if state == "newkey" || state == "welcome" { UserDefaults.standard.removeObject(forKey: "service") }
+    let agent = state == "newkey" || state == "welcome" ? Agent(keys: NoKeys()) : makeAgent()
+    agent.showSetup = state == "setup" || state == "welcome"
     agent.showKeys = state.hasPrefix("keys") || state == "newkey"
     // A page to look through. Both windows stay behind the wallpaper, because macOS draws nothing off the screen.
     let hidden = Int(CGWindowLevelForKey(.desktopWindow)) - 10
     let dark = state.hasSuffix("-dark")
     let camera = Perch.camera
-    let back = NSWindow(contentRect: NSRect(x: camera.midX - 260, y: camera.minY - 420, width: 520, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
+    let back = NSWindow(contentRect: NSRect(x: camera.midX - 260, y: camera.minY - 680, width: 520, height: 680), styleMask: .borderless, backing: .buffered, defer: false)
     back.backgroundColor = dark ? NSColor(white: 0.12, alpha: 1) : .white
-    let page = NSTextField(wrappingLabelWithString: Array(repeating: "Quarterly notes: revenue grew in the north, costs fell in the south, and the plan for spring is still open.", count: 14).joined(separator: " "))
+    let page = NSTextField(wrappingLabelWithString: Array(repeating: "Quarterly notes: revenue grew in the north, costs fell in the south, and the plan for spring is still open.", count: 22).joined(separator: " "))
     page.font = .systemFont(ofSize: 15); page.textColor = dark ? .white : .black
-    page.frame = NSRect(x: 16, y: 10, width: 488, height: 400)
+    page.frame = NSRect(x: 16, y: 10, width: 488, height: 660)
     back.contentView?.addSubview(page)
     if photo, let picture = NSImage(contentsOfFile: "docs/banner.png") {
         page.isHidden = true
-        let view = NSImageView(frame: NSRect(x: -560, y: -230, width: 1536, height: 864))
+        let view = NSImageView(frame: NSRect(x: -560, y: 30, width: 1536, height: 864))
         view.image = picture; view.imageScaling = .scaleAxesIndependently
         back.contentView?.addSubview(view)
     }
@@ -363,7 +389,7 @@ final class NoKeys: KeyStore { func key(_ service: Service) -> String? { nil }; 
         let take = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray"), to: Take.self)
         var ids: [UnsafeRawPointer?] = ((shownGhost.map { [$0.panel] } ?? []) + [perch.panel, back]).map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
         let top = NSScreen.screens[0].frame.maxY
-        let rect = CGRect(x: back.frame.minX, y: top - back.frame.maxY, width: 520, height: state.hasPrefix("ghost") ? 140 : min(420, perch.panel.frame.height + 40))
+        let rect = CGRect(x: back.frame.minX, y: top - back.frame.maxY, width: 520, height: state.hasPrefix("ghost") ? 140 : min(680, perch.panel.frame.height + 40))
         if let image = take(rect, CFArrayCreate(nil, &ids, ids.count, nil), 0)?.takeRetainedValue() {
             try! NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
         } else { print("no picture") }

@@ -12,6 +12,8 @@ protocol SecondHearing: AnyObject {
     /// How sure the engine is of those words, 0 to 1. nil while it doesn't say.
     func confidence(since: Double) -> Double?
     func receive(_ buffer: AVAudioPCMBuffer)
+    /// Nobody speaks right now, so what was heard can be written down without waiting for more.
+    func flush()
     func finish()
 }
 
@@ -30,8 +32,8 @@ final class SecondEar: SecondHearing, @unchecked Sendable {
     private var reading: Task<Void, Never>?
     var onChange: (() -> Void)?
 
-    private static let names = ["Jarvis", "Hey Jarvis", "Claude", "Haiku", "Sonnet", "Opus", "YouTube"]
-    private static let russianNames = ["Джарвис", "Клод", "Клауд", "Хайку", "Соннет", "Опус", "ютуб", "вкладку"]
+    private static let names = ["Claude", "Haiku", "Sonnet", "Opus", "YouTube"]
+    private static let russianNames = ["Клод", "Клауд", "Хайку", "Соннет", "Опус", "ютуб", "вкладку"]
 
     static func make(_ language: String) async -> SecondEar? {
         let wanted = Locale(identifier: language)
@@ -39,13 +41,13 @@ final class SecondEar: SecondHearing, @unchecked Sendable {
             guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: wanted), await here(locale, DictationTranscriber.installedLocales) else { return nil }
             let engine = DictationTranscriber(locale: locale, contentHints: [.shortForm], transcriptionOptions: [.punctuation], reportingOptions: [.volatileResults],
                                               attributeOptions: [.audioTimeRange, .transcriptionConfidence])
-            return await start(engine, russianNames) { ear in
+            return await start(engine, [WakeWord.name == "Jarvis" ? "Джарвис" : WakeWord.name] + russianNames) { ear in
                 for try await result in engine.results { guard ear.take(result.text, result.range, result.isFinal) else { return } }
             }
         }
         guard SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted), await here(locale, SpeechTranscriber.installedLocales) else { return nil }
         let engine = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [.audioTimeRange, .transcriptionConfidence])
-        return await start(engine, names) { ear in
+        return await start(engine, [WakeWord.name, "Hey \(WakeWord.name)"] + names) { ear in
             for try await result in engine.results { guard ear.take(result.text, result.range, result.isFinal) else { return } }
         }
     }
@@ -114,6 +116,11 @@ final class SecondEar: SecondHearing, @unchecked Sendable {
         guard out.frameLength > 0 else { return }
         lock.withLock { seconds += Double(out.frameLength) / format.sampleRate }
         input.yield(AnalyzerInput(buffer: out))
+    }
+
+    func flush() {
+        let heard = CMTime(seconds: now, preferredTimescale: 48000)
+        Task { [analyzer] in try? await analyzer.finalize(through: heard) }
     }
 
     func finish() {

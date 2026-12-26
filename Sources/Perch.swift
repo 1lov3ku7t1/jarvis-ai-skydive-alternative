@@ -72,6 +72,7 @@ final class Perch {
         agent.drag = { [weak self] in self?.drag(to: NSEvent.mouseLocation, ended: $0) }
         agent.$typing.removeDuplicates().sink { [weak self] in self?.takeKeys($0) }.store(in: &watching)
         agent.$showKeys.removeDuplicates().dropFirst().sink { [weak self] in self?.takeKeys($0) }.store(in: &watching)
+        agent.$showSetup.removeDuplicates().dropFirst().sink { [weak self] in if !$0 { self?.takeKeys(false) } }.store(in: &watching)
         agent.$note.map { $0 == nil }.removeDuplicates().sink { [weak self] gone in if gone { self?.takeKeys(false) } }.store(in: &watching)
         // After the change has landed: an invisible Jarvis must not catch clicks.
         agent.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.updateClicks() }.store(in: &watching)

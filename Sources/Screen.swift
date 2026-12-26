@@ -29,12 +29,15 @@ enum Eyes {
 
     /// Takes a picture of the display the pointer is on, without Jarvis's own window.
     static func look() async throws -> Shot {
-        guard allowed else { throw Trouble("Jarvis needs Screen Recording permission. Open Setup to allow it.") }
+        guard allowed else { throw Trouble("\(WakeWord.name) needs Screen Recording permission. Open Setup to allow it.") }
         do { return try await picture(try await Displays.shared.list()) } catch {
             // A display may have been unplugged since the list was made.
             return try await picture(try await Displays.shared.list(fresh: true))
         }
     }
+
+    /// Fetches the slow part early, while the person is still talking.
+    static func prepare() { if allowed { Task { _ = try? await Displays.shared.list() } } }
 
     /// Asking macOS for this list takes up to half a second on a busy Mac, and it hardly ever changes.
     private actor Displays {

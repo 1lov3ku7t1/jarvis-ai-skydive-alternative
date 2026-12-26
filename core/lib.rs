@@ -5,6 +5,7 @@ mod action;
 mod brain;
 mod cloud;
 mod json;
+mod quick;
 mod words;
 
 use action::{Action, KeyCombo, Place, Verdict};
@@ -35,9 +36,14 @@ fn call(input: &Json) -> Option<Json> {
             object([("code", Json::Num(combo.code.into())), ("modifiers", Json::Arr(combo.modifiers.into_iter().map(Json::Str).collect())), ("key", text(combo.key))])
         }
         "name" => {
-            object([("text", optional(words::after_name(input.str("text")?, &list(input, "learned"))))])
+            object([("text", optional(words::after_name(input.str("text")?, &list(input, "learned"), input.str("name").unwrap_or(""))))])
         }
         "opens" => object([("text", optional(words::opens_app(input.str("text")?, &list(input, "apps"))))]),
+        "checkName" => match words::check_name(input.str("text")?) {
+            Ok(name) => object([("text", text(name))]),
+            Err(why) => object([("why", text(why))]),
+        },
+        "quick" => quick::quick(input.str("text")?, input.flag("browser"), input.flag("playing"))?,
         "learn" => object([("text", optional(words::can_learn(input.str("text")?)))]),
         "spoken" => object([("kind", text(words::short_reply(input.str("text")?)))]),
         "unfinished" => object([("unfinished", Json::Bool(words::unfinished(input.str("text")?, input.flag("reply"))))]),

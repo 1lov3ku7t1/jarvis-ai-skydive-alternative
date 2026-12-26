@@ -32,7 +32,22 @@ final class Ears {
     }
     private var best: String {
         if speaksRussian { return withoutName(russianText) }
-        return words.isEmpty ? withoutName(secondText) : words
+        return words.isEmpty ? withoutName(secondText) : Self.ahead(words, withoutName(secondText))
+    }
+
+    /// Another engine heard the name, this one wrote something else for it: "Hey Margo open YouTube". The request starts where the other's does.
+    static func withoutMisheardName(_ text: String, _ request: String?) -> String {
+        func plain(_ word: Substring) -> String { word.lowercased().filter(\.isLetter) }
+        let words = text.split(separator: " ")
+        guard let start = request?.split(separator: " ").first.map(plain), let place = words.prefix(4).firstIndex(where: { plain($0) == start }) else { return text }
+        return words[place...].joined(separator: " ")
+    }
+
+    /// The engines take turns being late with the last words. When one only has more of the same, it counts.
+    static func ahead(_ first: String, _ second: String) -> String {
+        func plain(_ text: String) -> [String] { text.lowercased().split(separator: " ").map { $0.filter { $0.isLetter || $0.isNumber } }.filter { !$0.isEmpty } }
+        let one = plain(first), two = plain(second)
+        return two.count > one.count && two.count <= one.count + 3 && Array(two.prefix(one.count)) == one ? second : first
     }
 
     /// Both languages are heard all the time. On the wrong one an engine is unsure or stays silent: in tests the Russian
@@ -113,7 +128,8 @@ final class Ears {
     /// Work starts long before this, so waiting a little for more words costs nothing.
     private static let quiet = 1.8
     private var pause: Double { purpose == .dictate ? 1.1 : Self.quiet }
-    private static let settled = 0.4
+    /// How long the words must stay the same before work starts on them: briefly once the voice is silent, longer while it isn't.
+    private static let settled = 0.15, silence = 0.3, talking = 0.9, noisy = 0.4
     private static let firstWords = 15.0
     private static let nextWords = 25.0
     private static let writingWords = 90.0
@@ -121,7 +137,7 @@ final class Ears {
     /// Names it should expect, which makes "open Obsidian" come out right.
     private static let expected: [String] = {
         let apps = ["/Applications", "/System/Applications"].flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] }
-        return ["Jarvis", "Haiku", "Sonnet", "Opus", "Fable"] + apps.filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }.prefix(90)
+        return ["Haiku", "Sonnet", "Opus", "Fable"] + apps.filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }.prefix(90)
     }()
 
     // MARK: Control
@@ -132,6 +148,13 @@ final class Ears {
         self.language = language
         if changed { shutDown() }
         if handsFree { if phase == .off { open(.waitingForName) } } else if phase == .waitingForName { shutDown() }
+    }
+
+    /// The engines are told which name to expect, so a new one means starting them again.
+    func nameChanged() {
+        guard phase != .off else { return }
+        shutDown()
+        if handsFree { open(.waitingForName) }
     }
 
     /// Starts a request without the name being said.
@@ -234,12 +257,13 @@ final class Ears {
         guard let second, phase != .off, saidSomething else { return }
         let text = Self.newWords(second.text(since: since), after: secondBefore, reported: reported)
         guard !text.isEmpty, text != secondText else { return }
+        let before = best
         secondText = text
         if phase == .waitingForName {
             guard WakeWord.request(in: text, learned: learned) != nil else { return }
             wake()
         }
-        if words.isEmpty { settle() }
+        if words.isEmpty || best != before { settle() }
     }
 
     private func russianChanged() {
@@ -385,7 +409,7 @@ final class Ears {
         request.shouldReportPartialResults = true
         request.addsPunctuation = purpose == .dictate && phase == .request
         // Few words weigh more: while waiting for the name, nothing else matters.
-        request.contextualStrings = phase == .waitingForName || naming ? ["Jarvis", "Hey Jarvis"] : Self.expected
+        request.contextualStrings = phase == .waitingForName || naming ? [WakeWord.name, "Hey \(WakeWord.name)"] : [WakeWord.name] + Self.expected
         tap.send(to: request, replay: replay)
         task = recognizer?.recognitionTask(with: request) { result, error in
             let text = result?.bestTranscription.formattedString ?? ""
@@ -413,7 +437,7 @@ final class Ears {
             wake()
         } else {
             // The engine rewrites itself as it goes and may drop the name again. What is left is then the request.
-            words = afterName ? WakeWord.request(in: transcript.text, learned: learned) ?? transcript.text : naming ? transcript.text : withoutName(transcript.text)
+            words = afterName ? WakeWord.request(in: transcript.text, learned: learned) ?? Self.withoutMisheardName(transcript.text, [secondText, russianText].lazy.compactMap { WakeWord.request(in: $0, learned: self.learned) }.first) : naming ? transcript.text : withoutName(transcript.text)
         }
         settle()
     }
@@ -422,8 +446,13 @@ final class Ears {
         wait(best.isEmpty ? purpose == .dictate ? Self.writingWords : 6 : pause)
         early?.invalidate()
         guard !best.isEmpty, !naming || afterName else { return }
-        early = Timer.scheduledTimer(withTimeInterval: Self.settled, repeats: false) { [weak self] _ in
-            guard let self, self.phase == .request else { return }
+        let since = Date()
+        early = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self, self.phase == .request else { return timer.invalidate() }
+            // The engine writes words down a moment after they are said, so the microphone knows first whether someone has stopped talking.
+            let same = Date().timeIntervalSince(since), quiet = Date().timeIntervalSince(self.tap.lastLoud)
+            guard same >= (self.besideSound ? Self.noisy : Self.talking) || same >= Self.settled && quiet >= Self.silence && !self.besideSound else { return }
+            timer.invalidate()
             if self.russianness == 0.4 { return } // The end of the sentence will tell.
             if self.russian != nil, self.russianText.isEmpty, (self.second?.confidence(since: self.since) ?? 1) < 0.5 { return }
             // Someone who talks on without a real pause still sees their words appear.
@@ -436,7 +465,7 @@ final class Ears {
     private func withoutName(_ text: String) -> String {
         if purpose == .dictate { return text }
         guard let rest = WakeWord.request(in: text, learned: learned) else { return text }
-        return text.split(separator: " ").count - rest.split(separator: " ").count <= 2 ? rest : text
+        return text.split(separator: " ").count - rest.split(separator: " ").count <= 1 + WakeWord.name.split(separator: " ").count ? rest : text
     }
 
     private func wait(_ seconds: TimeInterval) {
@@ -459,7 +488,7 @@ final class Ears {
             return startPiece(.request, again: true)
         }
         guard phase == .waitingForName else { return }
-        if failures > 20 { return fail("Speech recognition keeps stopping. Turn listening for “Jarvis” off and on again.") }
+        if failures > 20 { return fail("Speech recognition keeps stopping. Turn listening for “\(WakeWord.name)” off and on again.") }
         guard failures > 0 else { return startPiece(.waitingForName, again: failed) }
         piece += 1
         timer?.invalidate()
@@ -503,6 +532,8 @@ private final class Tap: @unchecked Sendable {
     private var smooth: Float = -60
     private var open = 0.0
     private var arrived = Date.distantPast
+    /// Something was said since the engines were last told about a silence.
+    private var unflushed = false
     var lastSound: Date { lock.withLock { arrived } }
     private var lastLoudness = Date.distantPast
     /// When something was last louder than the room.
@@ -556,6 +587,7 @@ private final class Tap: @unchecked Sendable {
             if smooth > max(-62, floor + 6) {
                 open = 1.4
                 lastLoudness = Date()
+                unflushed = true
             } else { open -= length }
             held.append((buffer, false))
             guard open > 0 else {
@@ -567,9 +599,15 @@ private final class Tap: @unchecked Sendable {
             defer { held = [] }
             return (request, others, held)
         }
+        let silent = lock.withLock { () -> Bool in
+            guard unflushed, Date().timeIntervalSince(lastLoudness) > 0.22 else { return false }
+            unflushed = false
+            return true
+        }
         for piece in give {
             if !piece.given { current?.append(piece.buffer) }
             ears.forEach { $0.receive(piece.buffer) }
         }
+        if silent { ears.forEach { $0.flush() } }
     }
 }

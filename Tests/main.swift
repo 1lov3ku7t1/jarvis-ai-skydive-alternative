@@ -103,6 +103,28 @@ heard.add("open notes", pieceFinished: true)
 heard.add("open notes now", pieceFinished: false)
 check("a pause doesn't repeat words", heard.text == "open notes now")
 
+// A name of one's own
+func called(_ name: String, _ body: () -> Bool) -> Bool { WakeWord.name = name; defer { WakeWord.name = "Jarvis" }; return body() }
+check("it starts out as Jarvis", WakeWord.name == "Jarvis")
+check("MAGA wakes it, and Jarvis no longer does", called("MAGA") { WakeWord.request(in: "MAGA, open Notes") == "open Notes" && WakeWord.request(in: "hey maga open Notes") == "open Notes" && WakeWord.request(in: "Maga") == "" && WakeWord.request(in: "okay so maga open Notes") == "open Notes" && WakeWord.request(in: "Jarvis open Notes") == nil })
+check("the same name in Russian letters", called("MAGA") { WakeWord.request(in: "Мага, открой заметки") == "открой заметки" } && called("Макс") { WakeWord.request(in: "Max, open Notes") == "open Notes" } && called("Алекса") { WakeWord.request(in: "Alexa open Notes") == "open Notes" })
+check("a name heard slightly wrong still counts, at the start", called("MAGA") { WakeWord.request(in: "Mega open Notes") == "open Notes" && WakeWord.request(in: "a mega sale") == nil } && called("Friday") { WakeWord.request(in: "Fryday open Notes") == "open Notes" } && called("Computer") { WakeWord.request(in: "Computers open Notes") == "open Notes" })
+check("names of two words", called("Big Boss") { WakeWord.request(in: "big boss open Notes") == "open Notes" && WakeWord.request(in: "Hey Bigboss open Notes") == "open Notes" && WakeWord.request(in: "the big day") == nil })
+check("other words don't wake a chosen name", called("MAGA") { ["make a note", "my game is on", "magazine", "the music", "магазин закрыт", "", "мама мыла"].allSatisfy { WakeWord.request(in: $0) == nil } } && called("Max") { ["maximum speed", "mix it", "make sure"].allSatisfy { WakeWord.request(in: $0) == nil } })
+check("a chosen name can be learned too", called("Zyx") { WakeWord.request(in: "zicks open Notes", learned: ["zicks"]) == "open Notes" })
+check("names that can't work are refused, with a reason", ["", "  ", "Al", "R2D2", "stop", "Hey", "open", "yes", "one two three four", "a@b.com", "Supercalifragilisticexpialidocious"].allSatisfy { WakeWord.clean($0) == nil && WakeWord.problem($0) != nil } && WakeWord.clean("  Big   Boss ") == "Big Boss" && WakeWord.clean("Мага") == "Мага")
+
+// Commands that need no AI
+func quick(_ text: String, browser: Bool = true, playing: Bool = false) -> Quick? { Quick(text, browser: browser, playing: playing) }
+func goes(_ text: String, _ address: String) -> Bool { quick(text) == .go(URL(string: address)!) }
+check("tabs, at once, but only in a browser", quick("close this tab") == .keys("cmd+w") && quick("Закрой эту вкладку.") == .keys("cmd+w") && quick("Can you open a new tab please?") == .keys("cmd+t") && quick("close this tab", browser: false) == nil)
+check("scrolls at once", quick("scroll down", browser: false) == .scroll(650) && quick("Листай вверх") == .scroll(-650))
+check("opens sites at once", goes("open YouTube", "https://youtube.com") && goes("открой ютуб", "https://youtube.com") && goes("go to openai.com", "https://openai.com") && quick("open the thing.") == nil && quick("open my homework") == nil)
+check("searches at once", goes("open YouTube and search for cats", "https://www.youtube.com/results?search_query=cats") && goes("search for new MrBeast videos on YouTube", "https://www.youtube.com/results?search_query=new+mrbeast+videos") && goes("Открой ютуб и найди котиков", "https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%82%D0%B8%D0%BA%D0%BE%D0%B2") && goes("search YouTube for cats", "https://www.youtube.com/results?search_query=cats") && goes("google black holes", "https://www.google.com/search?q=black+holes") && goes("найди в ютубе котиков", "https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%82%D0%B8%D0%BA%D0%BE%D0%B2"))
+check("anything more, or less clear, goes to the AI", ["don't close this tab", "close this tab and open Notes", "open YouTube and play the first video", "search for cats and click the first one on YouTube", "search for this on Google", "search for cats", "scroll down to the comments", "open YouTube and", "close all tabs", "why did you close this tab", ""].allSatisfy { quick($0) == nil })
+check("a search can't become another address", { if case .go(let url)? = quick("search for a/b?c=d#e&f @evil.com on google") { return url.host == "www.google.com" && url.path == "/search" }; return true }() && quick("open evil.com/path") == nil && quick("open file.sh") == nil)
+check("sound keys, and pause only while something plays", quick("volume up") == .sound("louder") && quick("сделай тише") == .sound("quieter") && quick("pause the video", playing: true) == .sound("pause") && quick("pause the video") == nil)
+
 // Picking a model by saying so
 func choice(_ text: String) -> Model.Choice? { Model.choice(in: text) }
 check("a model for one job", choice("I want to use Haiku for sorting my downloads") == .init(model: .haiku, alone: false) && choice("build a timer app with Opus 5.6") == .init(model: .opus, alone: false))
@@ -219,6 +241,56 @@ check("every built-in address is encrypted", Service.allCases.compactMap(\.addre
 let gpts = [Model(id: "gpt-7-mini", name: "GPT-7 mini"), Model(id: "gpt-6-mini", name: "GPT-6 mini"), Model(id: "gpt-7", name: "GPT-7")]
 check("models of any service can be named aloud", Model.choice(in: "switch to mini", from: gpts)?.model.id == "gpt-7-mini" && Model.choice(in: "open mini golf", from: gpts) == nil && Model.choice(in: "use Haiku", from: gpts) == nil)
 check("services can be named aloud", Model.service(in: "switch to ChatGPT", from: [.openai, .deepseek]) == .openai && Model.service(in: "переключись на дипсик", from: [.openai, .deepseek]) == .deepseek && Model.service(in: "switch to Gemini", from: [.openai]) == nil && Model.service(in: "use ChatGPT to write a poem", from: [.openai]) == nil && Model.service(in: "switch to Claude", from: [.claude]) == .claude)
+
+// Accounts, signed in through a stand-in for the browser and the services
+final class Pocket: KeyStore, @unchecked Sendable { var kept: [Service: String] = [:]
+    func key(_ service: Service) -> String? { kept[service] }
+    func save(_ key: String, _ service: Service) -> Bool { kept[service] = key; return true }
+    func remove(_ service: Service) { kept[service] = nil } }
+func json(_ url: URL) async -> [String: Any] { (try? await URLSession.shared.data(from: url)).flatMap { try? JSONSerialization.jsonObject(with: $0.0) as? [String: Any] } ?? [:] }
+let signIn = SignIn(), pocket = Pocket()
+signIn.places = .init(chatgpt: at + "/authorize", token: at + "/token", revoke: at + "/revoke", issuer: "https://issuer.test", openrouter: at + "/orauth", exchange: at + "/orkeys")
+var sent: [String: String] = [:], wrongDoor = 0
+signIn.openPage = { page in Task {
+    let answer = await json(page)
+    sent = answer["query"] as? [String: String] ?? [:]
+    let back = URL(string: answer["location"] as! String)!
+    // Someone else's answer comes first and must not count.
+    var forged = URLComponents(url: back, resolvingAgainstBaseURL: false)!
+    forged.queryItems = [.init(name: "code", value: "stolen"), .init(name: "state", value: "guess")]
+    wrongDoor = ((try? await URLSession.shared.data(from: forged.url!))?.1 as? HTTPURLResponse)?.statusCode ?? 0
+    _ = try? await URLSession.shared.data(from: back)
+} }
+check("OpenRouter hands over a key after signing in", (try? await signIn.openRouter()) == secret && sent["code_challenge_method"] == "S256" && sent["callback_url"]?.hasPrefix("http://localhost:") == true)
+check("an answer from another page is ignored", wrongDoor == 404)
+var pass = try? await signIn.chatGPT(last: nil)
+check("ChatGPT signs in with a client of its own", pass?.client == "oaiapp_1" && pass?.access == "access-1" && sent["client_id"] == "dynamic_agent_client" && sent["scope"]?.contains("chatgpt.tokens.use.direct") == true && sent["redirect_uri"]?.hasPrefix("http://127.0.0.1:") == true && sent["ext_agent_host_id"]?.hasPrefix("urn:uuid:") == true)
+pocket.kept[.chatgpt] = pass?.text
+check("the sign-in is kept whole", PlanPass(pocket.kept[.chatgpt]) == pass)
+let plan = Plan(pocket, signIn.places), member = CloudBrain(.chatgpt, address: at + "/plan") { try await plan.access() }!
+check("lists the plan's own models, in their order", (try? await member.models())?.map(\.id) == ["gpt-6.2-sol", "gpt-6.1-sol"])
+let one = text(await talk(member, "one", "m", image: photo)), two = text(await talk(member, "two", "m"))
+check("a ChatGPT plan answers, sees pictures and keeps the conversation", one.contains("turns=1 pictures=1 stored=False system=S one") && two.contains("turns=3 pictures=0"))
+check("it does without settings a model doesn't know", text(await talk(member, "x", "picky")).contains("model=picky"))
+check("a used-up plan is explained", await talk(member, "x", "used") == .failure(.planUsed))
+let cut = await talk(member, "x", "cut"), broken = why(await talk(member, "x", "fails"))
+check("a broken-off answer is never taken for a whole one", why(cut).contains("problem right now") && broken.contains("it broke"))
+pass?.until = Date(); pocket.kept[.chatgpt] = pass?.text
+async let left = plan.access(), right = plan.access()
+let both = [try? await left, try? await right]
+check("an old sign-in is renewed once, for everyone waiting", both == ["access-2", "access-2"] && PlanPass(pocket.kept[.chatgpt])?.refresh == "refresh-2")
+let again = try? await signIn.chatGPT(last: PlanPass(pocket.kept[.chatgpt]))
+check("signing in again uses the same client", again?.client == "oaiapp_1" && sent["client_id"] == "oaiapp_1" && sent["id_token_hint"]?.isEmpty == false && sent["agent_name_hint"] == nil)
+await signIn.leave(again!)
+let toldThem = (try? await URLSession.shared.data(from: URL(string: at + "/revoked")!)).flatMap { try? JSONSerialization.jsonObject(with: $0.0) as? [String] }
+check("signing out tells OpenAI", toldThem == [again!.refresh])
+pass?.until = Date(); pass?.refresh = "old"; pocket.kept[.chatgpt] = pass?.text
+check("an ended sign-in asks to sign in again", why(await talk(member, "x", "m")) == "ChatGPT needs you to sign in again.")
+signIn.openPage = { _ in }
+async let forgotten = { () async -> BrainError? in do { _ = try await signIn.openRouter(); return nil } catch { return error as? BrainError } }()
+try? await Task.sleep(nanoseconds: 300_000_000); signIn.cancel()
+check("a sign-in can be given up", await forgotten == .stopped)
+check("no Claude sign-in is offered, only what each service allows", Service.allCases.filter(\.signsIn) == [.chatgpt, .openrouter])
 standIn.terminate()
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")

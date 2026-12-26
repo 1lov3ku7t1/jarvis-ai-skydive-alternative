@@ -204,6 +204,34 @@ enum Hands {
         try post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -amount, wheel2: 0, wheel3: 0))
     }
 
+    /// Scrolls what is under the pointer when that belongs to the app in front, else the middle of that app's window.
+    static func scrollPage(_ down: Double) async throws {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        let frame = windows.first { $0[kCGWindowOwnerPID] as? pid_t == front && $0[kCGWindowLayer] as? Int == 0 }
+            .flatMap { $0[kCGWindowBounds] }.flatMap { CGRect(dictionaryRepresentation: $0 as! CFDictionary) }
+        guard let frame else { throw Trouble("There is nothing to scroll.") }
+        let pointer = CGEvent(source: nil)?.location ?? .zero
+        if !frame.contains(pointer) { try post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: frame.midX, y: frame.midY), mouseButton: .left)); try await pause(0.05) }
+        // In small pieces, so the eye can follow.
+        for _ in 0..<10 {
+            try post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-down / 10), wheel2: 0, wheel3: 0))
+            try await pause(0.012)
+        }
+    }
+
+    /// The sound keys of a keyboard.
+    static func sound(_ what: String) throws {
+        let (key, times) = ["louder": (0, 3), "quieter": (1, 3), "mute": (7, 1), "pause": (16, 1)][what] ?? (7, 0)
+        for _ in 0..<times {
+            for down in [true, false] {
+                let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: down ? 0xA00 : 0xB00), timestamp: 0, windowNumber: 0, context: nil,
+                                               subtype: 8, data1: key << 16 | (down ? 0xA : 0xB) << 8, data2: -1)
+                try post(event?.cgEvent)
+            }
+        }
+    }
+
     /// Every app by name: from the usual folders, the desktop, and whatever runs already, wherever it is kept.
     static func apps() -> [String: URL] {
         var found: [String: URL] = [:]

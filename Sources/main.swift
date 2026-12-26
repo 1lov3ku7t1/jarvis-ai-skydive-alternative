@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let ghost = Ghost()
     private var statusItem: NSStatusItem!
     private var sleepItem: NSMenuItem!
+    private var closeItem: NSMenuItem!
     private var hotKey: EventHotKeyRef?
     private var monitors: [Any] = []
 
@@ -33,7 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { sleepItem.title = agent.asleep ? "Wake Up" : "Go to Sleep" }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        sleepItem.title = agent.asleep ? "Wake Up" : "Go to Sleep"
+        closeItem.title = "Close \(agent.name)"
+    }
     @objc private func speak() { agent.talk() }
     @objc private func type() { agent.startTyping() }
     @objc private func stopWorking() { agent.stop() }
@@ -47,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         image.isTemplate = true
         statusItem.button?.image = image
-        statusItem.button?.setAccessibilityLabel("Jarvis")
+        statusItem.button?.setAccessibilityLabel(agent.name)
         let menu = NSMenu()
         menu.addItem(withTitle: "Speak", action: #selector(speak), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Type", action: #selector(type), keyEquivalent: "").target = self
@@ -57,8 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "AI and API Keys…", action: #selector(openKeys), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Setup…", action: #selector(openSetup), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Close Jarvis", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+        menu.addItem(withTitle: "Name and Setup…", action: #selector(openSetup), keyEquivalent: "").target = self
+        closeItem = menu.addItem(withTitle: "Close \(agent.name)", action: #selector(NSApplication.terminate), keyEquivalent: "q")
         statusItem.menu = menu
 
         // Without an Edit menu, copy and paste don't work in the text field.
@@ -81,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }, 1, &kind, nil, nil)
         let result = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x4B53_5452, id: 1),
                                          GetApplicationEventTarget(), 0, &hotKey)
-        if result != noErr { agent.note = .init(kind: .problem, text: "Another app already uses ⌃⌥Space. Say “Jarvis” or click the bar instead.") }
+        if result != noErr { agent.note = .init(kind: .problem, text: "Another app already uses ⌃⌥Space. Say “\(agent.name)” or click the bar instead.") }
 
         // Escape stops Jarvis from any app. Its own key presses carry a mark and are skipped.
         let stop: (NSEvent) -> Bool = { [weak self] event in
